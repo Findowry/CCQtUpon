@@ -7,11 +7,12 @@ pkgdesc="Ultra-lightweight native Qt6 desktop client and Plasma 6 widget for Coo
 arch=('x86_64' 'aarch64')
 url="https://github.com/Findowry/CCQtUpon"
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'qt6-base' 'coolercontrold')
+depends=('glibc' 'gcc-libs' 'qt6-base')
 makedepends=('cmake' 'ninja')
 optdepends=(
     'coolercontrol: CoolerControl GUI web interface'
     'plasma-workspace: for the optional Plasma 6 fan control plasmoid'
+    'coolercontrold: CoolerControl daemon if you are connecting locally'
 )
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Findowry/CCQtUpon/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
