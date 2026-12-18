@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+
+permissions:
+  contents: read
+
+jobs:
+  debug-asan-ubsan:
+    name: Debug (ASan + UBSan)
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            ninja-build \
+            g++ \
+            qt6-base-dev \
+            libgl-dev
+
+      - name: Configure (Debug + ASan/UBSan)
+        run: |
+          cmake -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build-asan --parallel
+
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-asan --output-on-failure
+
+  release:
+    name: Release + Validation
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake \
+            ninja-build \
+            g++ \
+            qt6-base-dev \
+            libgl-dev \
+            desktop-file-utils \
+            qt6-declarative-dev-tools
+
+      - name: Configure (Release)
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Enforce zero QSS policy
+        run: '! grep -rn "setStyleSheet" src/ tests/'
+
+      - name: Validate desktop entry
+        run: desktop-file-validate packaging/ccqtupon.desktop
+
+      - name: Lint Plasma 6 QML files
+        run: |
+          QMLLINT=$(command -v qmllint || echo /usr/lib/qt6/bin/qmllint)
+          "$QMLLINT" \
+            --bare \
+            --import disable \
+            --unresolved-type disable \
+            --unresolved-alias disable \
+            --missing-type disable \
+            --unqualified disable \
+            --missing-property disable \
+            --unused-imports disable \
+            plasmoid/org.ccqtupon.fan.plasmoid/contents/config/config.qml \
+            plasmoid/org.ccqtupon.fan.plasmoid/contents/ui/configGeneral.qml \
+            plasmoid/org.ccqtupon.fan.plasmoid/contents/ui/MiniCurveCanvas.qml \
+            plasmoid/org.ccqtupon.fan.plasmoid/contents/ui/main.qml
