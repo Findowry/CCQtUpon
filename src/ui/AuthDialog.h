@@ -30,6 +30,10 @@ public:
 
     ConnectionConfig resultConfig() const;
     bool saveToken() const;
+    Language selectedLanguage() const;
+
+public slots:
+    void reject() override;
 
 signals:
     void languageChanged(ccqt::Language language);
@@ -46,14 +50,17 @@ private:
     void buildUi(const ConnectionConfig& currentConfig, bool saveTokenLocally);
     void retranslateUi();
     void refreshMutedPalette();
+    void updateUrlWarnings();
 
     CoolerControlClient* m_client = nullptr;
     AppTranslator* m_translator = nullptr;
+    Language m_initialLanguage = Language::English;
 
     QGroupBox* m_connGroup = nullptr;
     QLabel* m_urlLabel = nullptr;
     QLineEdit* m_urlEdit = nullptr;
     QLabel* m_tlsHintLabel = nullptr;
+    QLabel* m_insecureHttpWarningLabel = nullptr;
 
     QLabel* m_tokenLabel = nullptr;
     QLineEdit* m_tokenEdit = nullptr;

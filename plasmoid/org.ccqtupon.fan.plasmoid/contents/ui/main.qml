@@ -170,26 +170,28 @@ PlasmoidItem {
         if (bodyObj !== null && bodyObj !== undefined) {
             xhr.setRequestHeader("Content-Type", "application/json")
         }
+        let settled = false
+        function finish(status, text) {
+            if (settled) {
+                return
+            }
+            settled = true
+            if (gen !== root.apiGen) {
+                return
+            }
+            callback(status, text, xhr)
+        }
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE) {
                 return
             }
-            if (gen !== root.apiGen) {
-                return
-            }
-            callback(xhr.status, xhr.responseText || "", xhr)
+            finish(xhr.status, xhr.responseText || "")
         }
         xhr.ontimeout = function() {
-            if (gen !== root.apiGen) {
-                return
-            }
-            callback(0, "", xhr)
+            finish(0, "")
         }
         xhr.onerror = function() {
-            if (gen !== root.apiGen) {
-                return
-            }
-            callback(0, "", xhr)
+            finish(0, "")
         }
         if (bodyObj !== null && bodyObj !== undefined) {
             xhr.send(JSON.stringify(bodyObj))
@@ -204,6 +206,7 @@ PlasmoidItem {
         handshakeInFlight = false
         rateLimitTimer.stop()
         clearWriteNotice()
+        pendingByKey = ({})
         dirtyProfileByKey = ({})
         dirtyManualByKey = ({})
 
@@ -517,6 +520,10 @@ PlasmoidItem {
                 }
                 const chLabel = resolveChannelLabel(dev.uid, chName, chInfo.label)
                 const key = fanKey(dev.uid, chName)
+                const rawMin = chInfo.speed_options.min_duty !== undefined ? Number(chInfo.speed_options.min_duty) : 0
+                const rawMax = chInfo.speed_options.max_duty !== undefined ? Number(chInfo.speed_options.max_duty) : 100
+                const safeMin = isFinite(rawMin) ? Math.max(0, Math.min(100, Math.round(rawMin))) : 0
+                const safeMax = isFinite(rawMax) ? Math.max(safeMin, Math.min(100, Math.round(rawMax))) : 100
                 list.push({
                     key: key,
                     deviceUid: dev.uid,
@@ -524,8 +531,8 @@ PlasmoidItem {
                     channelName: chName,
                     channelLabel: chLabel,
                     displayName: devLabel + " · " + chLabel,
-                    minDuty: chInfo.speed_options.min_duty !== undefined ? chInfo.speed_options.min_duty : 0,
-                    maxDuty: chInfo.speed_options.max_duty !== undefined ? chInfo.speed_options.max_duty : 100
+                    minDuty: safeMin,
+                    maxDuty: safeMax
                 })
             }
         }
@@ -697,9 +704,11 @@ PlasmoidItem {
         })
     }
 
-    function applyManual(devUid, chName, duty, displayName) {
+    function applyManual(devUid, chName, duty, displayName, minDuty, maxDuty) {
         const key = fanKey(devUid, chName)
-        const clamped = Math.max(0, Math.min(100, Math.round(duty)))
+        const lo = Math.max(0, Math.min(100, minDuty !== undefined ? Math.round(minDuty) : 0))
+        const hi = Math.max(lo, Math.min(100, maxDuty !== undefined ? Math.round(maxDuty) : 100))
+        const clamped = Math.max(lo, Math.min(hi, Math.round(duty)))
         setKeyPending(key, true)
         clearWriteNotice()
         const path = "/devices/" + encodeURIComponent(devUid)
@@ -874,8 +883,8 @@ PlasmoidItem {
                 }
 
                 Rectangle {
-                    width: 8
-                    height: 8
+                    implicitWidth: 8
+                    implicitHeight: 8
                     radius: 4
                     color: root.connState === "connected"
                         ? Kirigami.Theme.positiveTextColor
@@ -1170,10 +1179,25 @@ PlasmoidItem {
                                     visible: root.selectedModeTab === 1
                                     spacing: Kirigami.Units.smallSpacing
 
+                                    property bool awaitingZeroConfirm: false
+
                                     readonly property int targetDuty: {
                                         const _t = root.telemetryTick
                                         const v = root.draftManualByKey[fanCard.modelData.key]
-                                        return v !== undefined ? Math.round(v) : 50
+                                        const raw = v !== undefined ? Math.round(v) : 50
+                                        return Math.max(fanCard.modelData.minDuty,
+                                                        Math.min(fanCard.modelData.maxDuty, raw))
+                                    }
+
+                                    onTargetDutyChanged: {
+                                        if (targetDuty > 0) {
+                                            awaitingZeroConfirm = false
+                                        }
+                                    }
+                                    onVisibleChanged: {
+                                        if (!visible) {
+                                            awaitingZeroConfirm = false
+                                        }
                                     }
 
                                     RowLayout {
@@ -1187,14 +1211,38 @@ PlasmoidItem {
                                         }
 
                                         PlasmaComponents3.Button {
-                                            text: i18n("Apply")
+                                            text: (manualSection.awaitingZeroConfirm && manualSection.targetDuty === 0)
+                                                ? i18n("Confirm 0%")
+                                                : i18n("Apply")
                                             enabled: !fanCard.isPending && root.connState === "connected"
-                                            onClicked: root.applyManual(
-                                                fanCard.modelData.deviceUid,
-                                                fanCard.modelData.channelName,
-                                                manualSection.targetDuty,
-                                                fanCard.modelData.displayName)
+                                            onClicked: {
+                                                if (manualSection.targetDuty === 0 && !manualSection.awaitingZeroConfirm) {
+                                                    manualSection.awaitingZeroConfirm = true
+                                                    return
+                                                }
+                                                manualSection.awaitingZeroConfirm = false
+                                                root.applyManual(
+                                                    fanCard.modelData.deviceUid,
+                                                    fanCard.modelData.channelName,
+                                                    manualSection.targetDuty,
+                                                    fanCard.modelData.displayName,
+                                                    fanCard.modelData.minDuty,
+                                                    fanCard.modelData.maxDuty)
+                                            }
                                         }
+                                    }
+
+                                    Kirigami.InlineMessage {
+                                        Layout.fillWidth: true
+                                        visible: manualSection.awaitingZeroConfirm && manualSection.targetDuty === 0
+                                        type: Kirigami.MessageType.Warning
+                                        text: i18n("Setting fan speed to 0% may stop airflow and risk overheating. Click Confirm 0% to apply.")
+                                        actions: [
+                                            Kirigami.Action {
+                                                text: i18n("Cancel")
+                                                onTriggered: manualSection.awaitingZeroConfirm = false
+                                            }
+                                        ]
                                     }
 
                                     PlasmaComponents3.Slider {

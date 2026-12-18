@@ -20,6 +20,8 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QListWidget>
+#include <QMessageBox>
+#include <QMetaObject>
 #include <QPalette>
 #include <QPushButton>
 #include <QScrollArea>
@@ -50,6 +52,117 @@ void applyMuted(QLabel* label, const QPalette& pal)
     p.setColor(QPalette::WindowText, muted);
     p.setColor(QPalette::Text, muted);
     label->setPalette(p);
+}
+
+void normalizeCurvePoints(QVector<QPair<double, quint8>>& pts,
+                          double tMin,
+                          double tMax,
+                          int minDuty,
+                          int maxDuty)
+{
+    const double hiTemp = std::max(tMin, tMax);
+    for (auto& pt : pts) {
+        pt.first = std::round(std::clamp(pt.first, tMin, hiTemp) * 10.0) / 10.0;
+        pt.second = static_cast<quint8>(std::clamp<int>(pt.second, minDuty, maxDuty));
+    }
+    std::stable_sort(pts.begin(), pts.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+
+    // Resolve duplicate temperatures by nudging forward/backward by 0.1 °C within [tMin, hiTemp].
+    for (int i = 1; i < pts.size(); ++i) {
+        if (pts[i].first <= pts[i - 1].first + 0.05) {
+            const double nudged = std::round((pts[i - 1].first + 0.1) * 10.0) / 10.0;
+            if (nudged <= hiTemp + 0.001) {
+                pts[i].first = std::min(nudged, hiTemp);
+            }
+        }
+    }
+    for (int i = pts.size() - 2; i >= 0; --i) {
+        if (pts[i].first >= pts[i + 1].first - 0.05) {
+            const double nudged = std::round((pts[i + 1].first - 0.1) * 10.0) / 10.0;
+            if (nudged >= tMin - 0.001) {
+                pts[i].first = std::max(nudged, tMin);
+            }
+        }
+    }
+}
+
+std::optional<QPair<double, quint8>> findNonCollidingPoint(
+    const QVector<QPair<double, quint8>>& pts,
+    double tMin,
+    double tMax,
+    int minDuty,
+    int maxDuty)
+{
+    const double hiTemp = std::max(tMin + 1.0, tMax);
+    auto clampDuty = [minDuty, maxDuty](int d) -> quint8 {
+        return static_cast<quint8>(std::clamp(d, minDuty, maxDuty));
+    };
+    auto collides = [&pts](double t) {
+        return std::any_of(pts.cbegin(), pts.cend(), [t](const auto& pt) {
+            return std::abs(pt.first - t) < 0.09;
+        });
+    };
+
+    if (pts.isEmpty()) {
+        const double midT = std::round(((tMin + hiTemp) * 0.5) * 2.0) / 2.0;
+        return QPair<double, quint8>{midT, clampDuty((minDuty + maxDuty) / 2)};
+    }
+
+    if (pts.size() == 1) {
+        const double pT = pts.at(0).first;
+        const int pD = pts.at(0).second;
+        double candidateT = (hiTemp - pT >= pT - tMin)
+            ? std::min(hiTemp, std::round((pT + std::min(10.0, (hiTemp - pT) * 0.5)) * 10.0) / 10.0)
+            : std::max(tMin, std::round((pT - std::min(10.0, (pT - tMin) * 0.5)) * 10.0) / 10.0);
+        if (!collides(candidateT)) {
+            const int candidateD = (candidateT > pT) ? (pD + 15) : (pD - 15);
+            return QPair<double, quint8>{candidateT, clampDuty(candidateD)};
+        }
+    }
+
+    // Prefer largest interior gap when wide enough (>= 0.2 °C).
+    int bestGapIdx = -1;
+    double bestGap = 0.19;
+    for (int i = 0; i + 1 < pts.size(); ++i) {
+        const double gap = pts.at(i + 1).first - pts.at(i).first;
+        if (gap > bestGap) {
+            bestGap = gap;
+            bestGapIdx = i;
+        }
+    }
+    if (bestGapIdx >= 0) {
+        const double midT = std::round(((pts.at(bestGapIdx).first + pts.at(bestGapIdx + 1).first) * 0.5) * 10.0) / 10.0;
+        if (!collides(midT)) {
+            const int midD = (static_cast<int>(pts.at(bestGapIdx).second) + pts.at(bestGapIdx + 1).second) / 2;
+            return QPair<double, quint8>{midT, clampDuty(midD)};
+        }
+    }
+
+    // Otherwise check leading/trailing margin within [tMin, hiTemp].
+    const double leftGap = pts.first().first - tMin;
+    const double rightGap = hiTemp - pts.last().first;
+    if (rightGap >= leftGap && rightGap >= 0.2) {
+        const double candidateT = std::round((pts.last().first + rightGap * 0.5) * 10.0) / 10.0;
+        if (!collides(candidateT)) {
+            return QPair<double, quint8>{candidateT, clampDuty(pts.last().second + 10)};
+        }
+    }
+    if (leftGap >= 0.2) {
+        const double candidateT = std::round((tMin + leftGap * 0.5) * 10.0) / 10.0;
+        if (!collides(candidateT)) {
+            return QPair<double, quint8>{candidateT, clampDuty(pts.first().second - 10)};
+        }
+    }
+
+    // Fallback scan at 0.1 °C granularity.
+    for (double t = tMin; t <= hiTemp + 0.001; t = std::round((t + 0.1) * 10.0) / 10.0) {
+        if (!collides(t)) {
+            return QPair<double, quint8>{std::clamp(t, tMin, hiTemp), clampDuty((minDuty + maxDuty) / 2)};
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -361,17 +474,19 @@ void CoolingTabWidget::buildUi()
     fixedRow->addWidget(m_fixedSpin);
 
     connect(m_fixedSlider, &QSlider::valueChanged, this, [this](int v) {
-        if (m_fixedSpin->value() != v) {
-            m_fixedSpin->setValue(v);
+        const int clamped = std::clamp(v, m_fixedSpin->minimum(), m_fixedSpin->maximum());
+        if (m_fixedSpin->value() != clamped) {
+            m_fixedSpin->setValue(clamped);
         }
-        m_editingProfile.speedFixed = static_cast<quint8>(std::clamp(v, 0, 100));
+        m_editingProfile.speedFixed = static_cast<quint8>(clamped);
         m_profileDirty = true;
     });
     connect(m_fixedSpin, &QSpinBox::valueChanged, this, [this](int v) {
-        if (m_fixedSlider->value() != v) {
-            m_fixedSlider->setValue(v);
+        const int clamped = std::clamp(v, m_fixedSlider->minimum(), m_fixedSlider->maximum());
+        if (m_fixedSlider->value() != clamped) {
+            m_fixedSlider->setValue(clamped);
         }
-        m_editingProfile.speedFixed = static_cast<quint8>(std::clamp(v, 0, 100));
+        m_editingProfile.speedFixed = static_cast<quint8>(clamped);
         m_profileDirty = true;
     });
 
@@ -547,7 +662,8 @@ void CoolingTabWidget::setDeviceSettings(const QString& deviceUid,
                                          const QVector<ChannelSetting>& settings)
 {
     m_settingsByDevice.insert(deviceUid, settings);
-    if (deviceUid == m_selectedDeviceUid && !m_selectedChannelName.isEmpty() && !m_pendingApply) {
+    if (deviceUid == m_selectedDeviceUid && !m_selectedChannelName.isEmpty()
+        && !m_pendingApply && !m_profileDirty) {
         loadSelectedFanWorkspace();
     }
 }
@@ -584,16 +700,37 @@ void CoolingTabWidget::handleChannelWriteResult(const QString& deviceUid,
                                                 const QString& channelName,
                                                 bool success)
 {
-    Q_UNUSED(deviceUid)
-    Q_UNUSED(channelName)
-    if (m_pendingProfileChain) {
-        m_pendingProfileChain = false;
+    if (!m_pendingApply) {
+        return;
     }
+    if (!m_pendingDeviceUid.isEmpty() && !deviceUid.isEmpty()
+        && (deviceUid != m_pendingDeviceUid || channelName != m_pendingChannelName)) {
+        return;
+    }
+
+    m_pendingProfileChain = false;
     m_pendingApply = false;
+    m_pendingDeviceUid.clear();
+    m_pendingChannelName.clear();
     updateApplyEnabled();
     if (success) {
         m_profileDirty = false;
     }
+}
+
+void CoolingTabWidget::resetPendingApply()
+{
+    if (!m_pendingApply && !m_pendingProfileChain) {
+        return;
+    }
+    m_pendingProfileChain = false;
+    m_pendingApply = false;
+    m_pendingDeviceUid.clear();
+    m_pendingChannelName.clear();
+    m_chainDeviceUid.clear();
+    m_chainChannelName.clear();
+    m_chainProfileUid.clear();
+    updateApplyEnabled();
 }
 
 void CoolingTabWidget::handleProfileWriteResult(const QString& profileUid, bool success)
@@ -1048,8 +1185,18 @@ void CoolingTabWidget::refreshProfileMetaAndLiveTemp()
     }
 }
 
+void CoolingTabWidget::schedulePopulatePointsTable()
+{
+    if (m_pointsTableRefreshQueued) {
+        return;
+    }
+    m_pointsTableRefreshQueued = true;
+    QMetaObject::invokeMethod(this, &CoolingTabWidget::populatePointsTable, Qt::QueuedConnection);
+}
+
 void CoolingTabWidget::populatePointsTable()
 {
+    m_pointsTableRefreshQueued = false;
     if (m_pointsTable == nullptr) {
         return;
     }
@@ -1086,7 +1233,7 @@ void CoolingTabWidget::populatePointsTable()
 
         auto* dutySpin = new QSpinBox(m_pointsTable);
         dutySpin->setRange(minDuty, maxDuty);
-        dutySpin->setValue(pt.second);
+        dutySpin->setValue(std::clamp<int>(pt.second, minDuty, maxDuty));
         dutySpin->setSuffix(QStringLiteral("%"));
 
         connect(tempSpin, &QDoubleSpinBox::valueChanged, this, [this, i](double val) {
@@ -1097,10 +1244,10 @@ void CoolingTabWidget::populatePointsTable()
             m_editingProfile.speedProfile[i].first = rounded;
             m_profileDirty = true;
 
-            const bool prevOrdered = (i == 0 || m_editingProfile.speedProfile.at(i - 1).first <= rounded);
+            const bool prevOrdered = (i == 0 || m_editingProfile.speedProfile.at(i - 1).first < rounded);
             const bool nextOrdered =
                 (i + 1 >= m_editingProfile.speedProfile.size()
-                 || rounded <= m_editingProfile.speedProfile.at(i + 1).first);
+                 || rounded < m_editingProfile.speedProfile.at(i + 1).first);
             if (prevOrdered && nextOrdered) {
                 m_syncingPoints = true;
                 m_curveEditor->setPoints(m_editingProfile.speedProfile);
@@ -1109,24 +1256,23 @@ void CoolingTabWidget::populatePointsTable()
             }
         });
 
-        connect(tempSpin, &QDoubleSpinBox::editingFinished, this, [this]() {
+        connect(tempSpin, &QDoubleSpinBox::editingFinished, this, [this, tMin, tMax, minDuty, maxDuty]() {
             if (m_syncingPoints) {
                 return;
             }
-            std::sort(m_editingProfile.speedProfile.begin(),
-                      m_editingProfile.speedProfile.end(),
-                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            normalizeCurvePoints(m_editingProfile.speedProfile, tMin, tMax, minDuty, maxDuty);
             m_syncingPoints = true;
             m_curveEditor->setPoints(m_editingProfile.speedProfile);
             m_syncingPoints = false;
-            populatePointsTable();
+            schedulePopulatePointsTable();
         });
 
-        connect(dutySpin, &QSpinBox::valueChanged, this, [this, i](int val) {
+        connect(dutySpin, &QSpinBox::valueChanged, this, [this, i, minDuty, maxDuty](int val) {
             if (m_syncingPoints || i < 0 || i >= m_editingProfile.speedProfile.size()) {
                 return;
             }
-            m_editingProfile.speedProfile[i].second = static_cast<quint8>(std::clamp(val, 0, 100));
+            m_editingProfile.speedProfile[i].second =
+                static_cast<quint8>(std::clamp(val, minDuty, maxDuty));
             m_profileDirty = true;
             m_syncingPoints = true;
             m_curveEditor->setPoints(m_editingProfile.speedProfile);
@@ -1148,38 +1294,29 @@ void CoolingTabWidget::populatePointsTable()
 void CoolingTabWidget::onAddPointClicked()
 {
     const DeviceInfo* dev = findDevice(m_selectedDeviceUid);
+    const ChannelInfo* ch = dev ? findChannel(*dev, m_selectedChannelName) : nullptr;
+    const int minDuty = (ch && ch->speedOptions) ? ch->speedOptions->minDuty : 0;
+    const int maxDuty = (ch && ch->speedOptions) ? ch->speedOptions->maxDuty : 100;
     const int maxPts = dev ? dev->profileMaxLength : 21;
     if (m_editingProfile.speedProfile.size() >= maxPts) {
         return;
     }
 
-    double newTemp = 50.0;
-    quint8 newDuty = 50;
-    const auto& pts = m_editingProfile.speedProfile;
-    if (pts.size() >= 2) {
-        // Insert midpoint in largest temperature gap
-        int bestGapIdx = 0;
-        double bestGap = -1.0;
-        for (int i = 0; i + 1 < pts.size(); ++i) {
-            const double gap = pts.at(i + 1).first - pts.at(i).first;
-            if (gap > bestGap) {
-                bestGap = gap;
-                bestGapIdx = i;
-            }
-        }
-        newTemp = std::round(((pts.at(bestGapIdx).first + pts.at(bestGapIdx + 1).first) * 0.5) * 10.0)
-            / 10.0;
-        newDuty = static_cast<quint8>(
-            (static_cast<int>(pts.at(bestGapIdx).second) + pts.at(bestGapIdx + 1).second) / 2);
-    } else if (pts.size() == 1) {
-        newTemp = std::min(100.0, pts.at(0).first + 10.0);
-        newDuty = std::min<quint8>(100, static_cast<quint8>(pts.at(0).second + 15));
+    double tMin = m_editingProfile.tempMin.value_or(dev ? static_cast<double>(dev->tempMin) : 0.0);
+    double tMax = m_editingProfile.tempMax.value_or(dev ? static_cast<double>(dev->tempMax) : 100.0);
+    for (const auto& pt : std::as_const(m_editingProfile.speedProfile)) {
+        tMin = std::min(tMin, pt.first);
+        tMax = std::max(tMax, pt.first);
     }
 
-    m_editingProfile.speedProfile.append({newTemp, newDuty});
-    std::sort(m_editingProfile.speedProfile.begin(),
-              m_editingProfile.speedProfile.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
+    const auto nextPt =
+        findNonCollidingPoint(m_editingProfile.speedProfile, tMin, tMax, minDuty, maxDuty);
+    if (!nextPt.has_value()) {
+        return;
+    }
+
+    m_editingProfile.speedProfile.append(*nextPt);
+    normalizeCurvePoints(m_editingProfile.speedProfile, tMin, tMax, minDuty, maxDuty);
     m_profileDirty = true;
 
     m_syncingPoints = true;
@@ -1300,6 +1437,157 @@ void CoolingTabWidget::updateSelectedFanTelemetryHeader()
     }
 }
 
+QStringList CoolingTabWidget::findOtherChannelsUsingProfile(const QString& profileUid) const
+{
+    QStringList affected;
+    if (profileUid.isEmpty() || profileUid == QLatin1String("0")) {
+        return affected;
+    }
+
+    const QSet<QString> dups = findDuplicateDeviceNames(m_devices, m_overrides);
+    for (auto it = m_settingsByDevice.constBegin(); it != m_settingsByDevice.constEnd(); ++it) {
+        const QString& devUid = it.key();
+        const DeviceInfo* dev = findDevice(devUid);
+        const QString devName = (dev != nullptr)
+            ? resolveDeviceDisplayName(
+                  *dev,
+                  m_overrides,
+                  dups.contains(resolveDeviceDisplayName(*dev, m_overrides, false)))
+            : devUid;
+
+        for (const ChannelSetting& cs : it.value()) {
+            if (devUid == m_selectedDeviceUid && cs.channelName == m_selectedChannelName) {
+                continue;
+            }
+            if (!cs.speedFixed.has_value() && cs.profileUid.has_value()
+                && *cs.profileUid == profileUid) {
+                QString infoLabel;
+                if (dev != nullptr) {
+                    if (const ChannelInfo* ch = findChannel(*dev, cs.channelName)) {
+                        infoLabel = ch->label;
+                    }
+                }
+                const QString chLabel =
+                    resolveChannelDisplayName(devUid, cs.channelName, infoLabel, m_overrides);
+                affected.append(QStringLiteral("• %1 — %2").arg(devName, chLabel));
+            }
+        }
+    }
+    return affected;
+}
+
+bool CoolingTabWidget::confirmApplySafety(bool needsProfilePut, int minDuty, int maxDuty)
+{
+    Q_UNUSED(maxDuty)
+
+    // 1. Shared global profile confirmation
+    if (needsProfilePut) {
+        const QStringList otherChannels = findOtherChannelsUsingProfile(m_editingProfile.uid);
+        if (!otherChannels.isEmpty()) {
+            QMessageBox box(QMessageBox::Warning,
+                            tr("Shared Profile Warning"),
+                            tr("Profile '%1' is also used by other channels:\n\n%2\n\n"
+                               "Saving changes will update all of these channels. Continue?")
+                                .arg(m_editingProfile.name, otherChannels.join(QLatin1Char('\n'))),
+                            QMessageBox::NoButton,
+                            this);
+            QPushButton* applyBtn = box.addButton(tr("Apply"), QMessageBox::AcceptRole);
+            QPushButton* cancelBtn = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+            box.setDefaultButton(cancelBtn);
+            box.exec();
+            if (box.clickedButton() != applyBtn) {
+                return false;
+            }
+        }
+    }
+
+    // 2. Thermal safety checks: 0% / below-minDuty fan speed and inverted curve
+    QStringList warnings;
+    if (m_currentMode == ModeManual) {
+        const int duty = m_manualSpin->value();
+        if (duty == 0) {
+            warnings.append(
+                tr("• Manual fan speed is set to 0%. Stopping a fan may cause hardware overheating."));
+        } else if (duty < minDuty) {
+            warnings.append(
+                tr("• Manual fan speed (%1%) is below this channel's minimum rated duty (%2%).")
+                    .arg(duty)
+                    .arg(minDuty));
+        }
+    } else if (m_currentMode == ModeProfile) {
+        if (m_editingProfile.type == QLatin1String("Fixed")) {
+            const int fixedDuty = m_editingProfile.speedFixed.value_or(50);
+            if (fixedDuty == 0) {
+                warnings.append(
+                    tr("• Fixed profile speed is set to 0%. Stopping a fan may cause hardware overheating."));
+            } else if (fixedDuty < minDuty) {
+                warnings.append(
+                    tr("• Fixed profile speed (%1%) is below this channel's minimum rated duty (%2%).")
+                        .arg(fixedDuty)
+                        .arg(minDuty));
+            }
+        } else if (m_editingProfile.type == QLatin1String("Graph")) {
+            QVector<QPair<double, quint8>> sorted = m_editingProfile.speedProfile;
+            std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+                return a.first < b.first;
+            });
+
+            bool hasZero = false;
+            bool hasBelowMin = false;
+            QString invertedSegment;
+            for (int i = 0; i < sorted.size(); ++i) {
+                if (sorted.at(i).second == 0) {
+                    hasZero = true;
+                } else if (sorted.at(i).second < minDuty) {
+                    hasBelowMin = true;
+                }
+                if (i + 1 < sorted.size() && sorted.at(i + 1).first > sorted.at(i).first
+                    && sorted.at(i + 1).second < sorted.at(i).second && invertedSegment.isEmpty()) {
+                    invertedSegment = QStringLiteral("%1 °C (%2%) → %3 °C (%4%)")
+                                          .arg(QString::number(sorted.at(i).first, 'f', 1))
+                                          .arg(sorted.at(i).second)
+                                          .arg(QString::number(sorted.at(i + 1).first, 'f', 1))
+                                          .arg(sorted.at(i + 1).second);
+                }
+            }
+
+            if (hasZero) {
+                warnings.append(
+                    tr("• The fan curve contains a 0% duty point. Stopping a fan may cause hardware overheating."));
+            }
+            if (hasBelowMin) {
+                warnings.append(
+                    tr("• The fan curve contains points below this channel's minimum rated duty (%1%).")
+                        .arg(minDuty));
+            }
+            if (!invertedSegment.isEmpty()) {
+                warnings.append(
+                    tr("• Inverted fan curve detected: fan speed decreases as temperature rises (%1).")
+                        .arg(invertedSegment));
+            }
+        }
+    }
+
+    if (!warnings.isEmpty()) {
+        QMessageBox box(QMessageBox::Warning,
+                        tr("Thermal Safety Warning"),
+                        tr("The following thermal safety issue(s) were detected:\n\n%1\n\n"
+                           "Are you sure you want to apply these fan settings?")
+                            .arg(warnings.join(QLatin1Char('\n'))),
+                        QMessageBox::NoButton,
+                        this);
+        QPushButton* applyBtn = box.addButton(tr("Apply"), QMessageBox::AcceptRole);
+        QPushButton* cancelBtn = box.addButton(tr("Cancel"), QMessageBox::RejectRole);
+        box.setDefaultButton(cancelBtn);
+        box.exec();
+        if (box.clickedButton() != applyBtn) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 void CoolingTabWidget::onApplyClicked()
 {
     if (m_client == nullptr || m_pendingApply || m_selectedDeviceUid.isEmpty()
@@ -1307,40 +1595,71 @@ void CoolingTabWidget::onApplyClicked()
         return;
     }
 
-    m_pendingApply = true;
-    updateApplyEnabled();
+    const DeviceInfo* dev = findDevice(m_selectedDeviceUid);
+    const ChannelInfo* ch = dev ? findChannel(*dev, m_selectedChannelName) : nullptr;
+    const int minDuty = (ch && ch->speedOptions) ? ch->speedOptions->minDuty : 0;
+    const int maxDuty = (ch && ch->speedOptions) ? ch->speedOptions->maxDuty : 100;
+
+    if (m_currentMode == ModeProfile) {
+        const QString profileUid = m_editingProfile.uid;
+        if (profileUid.isEmpty()) {
+            return;
+        }
+        const bool needsProfilePut = m_profileDirty && profileUid != QLatin1String("0")
+            && (m_editingProfile.type == QLatin1String("Graph")
+                || m_editingProfile.type == QLatin1String("Fixed"));
+
+        if (m_editingProfile.type == QLatin1String("Graph") && needsProfilePut) {
+            double tMin = m_editingProfile.tempMin.value_or(dev ? static_cast<double>(dev->tempMin) : 0.0);
+            double tMax = m_editingProfile.tempMax.value_or(dev ? static_cast<double>(dev->tempMax) : 100.0);
+            for (const auto& pt : std::as_const(m_editingProfile.speedProfile)) {
+                tMin = std::min(tMin, pt.first);
+                tMax = std::max(tMax, pt.first);
+            }
+            normalizeCurvePoints(m_editingProfile.speedProfile, tMin, tMax, minDuty, maxDuty);
+        }
+
+        if (!confirmApplySafety(needsProfilePut, minDuty, maxDuty)) {
+            return;
+        }
+
+        m_pendingApply = true;
+        m_pendingDeviceUid = m_selectedDeviceUid;
+        m_pendingChannelName = m_selectedChannelName;
+        updateApplyEnabled();
+
+        if (needsProfilePut) {
+            m_pendingProfileChain = true;
+            m_chainDeviceUid = m_selectedDeviceUid;
+            m_chainChannelName = m_selectedChannelName;
+            m_chainProfileUid = profileUid;
+            m_client->updateProfile(m_editingProfile);
+        } else {
+            m_client->setChannelProfile(m_selectedDeviceUid, m_selectedChannelName, profileUid);
+        }
+        return;
+    }
 
     if (m_currentMode == ModeManual) {
-        const quint8 duty = static_cast<quint8>(std::clamp(m_manualSpin->value(), 0, 100));
+        if (!confirmApplySafety(false, minDuty, maxDuty)) {
+            return;
+        }
+        m_pendingApply = true;
+        m_pendingDeviceUid = m_selectedDeviceUid;
+        m_pendingChannelName = m_selectedChannelName;
+        updateApplyEnabled();
+        const quint8 duty = static_cast<quint8>(std::clamp(m_manualSpin->value(), minDuty, maxDuty));
         m_client->setChannelManual(m_selectedDeviceUid, m_selectedChannelName, duty);
         return;
     }
 
     if (m_currentMode == ModeUnmanaged) {
+        m_pendingApply = true;
+        m_pendingDeviceUid = m_selectedDeviceUid;
+        m_pendingChannelName = m_selectedChannelName;
+        updateApplyEnabled();
         m_client->resetChannelSetting(m_selectedDeviceUid, m_selectedChannelName);
         return;
-    }
-
-    // ModeProfile
-    const QString profileUid = m_editingProfile.uid;
-    if (profileUid.isEmpty()) {
-        m_pendingApply = false;
-        updateApplyEnabled();
-        return;
-    }
-
-    const bool needsProfilePut = m_profileDirty && profileUid != QLatin1String("0")
-        && (m_editingProfile.type == QLatin1String("Graph")
-            || m_editingProfile.type == QLatin1String("Fixed"));
-
-    if (needsProfilePut) {
-        m_pendingProfileChain = true;
-        m_chainDeviceUid = m_selectedDeviceUid;
-        m_chainChannelName = m_selectedChannelName;
-        m_chainProfileUid = profileUid;
-        m_client->updateProfile(m_editingProfile);
-    } else {
-        m_client->setChannelProfile(m_selectedDeviceUid, m_selectedChannelName, profileUid);
     }
 }
 

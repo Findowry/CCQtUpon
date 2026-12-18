@@ -11,17 +11,27 @@ Canvas {
     implicitHeight: Kirigami.Units.gridUnit * 4.5
     implicitWidth: Kirigami.Units.gridUnit * 12
 
-    onProfileChanged: requestPaint()
-    onLiveTempChanged: requestPaint()
-    onLiveDutyChanged: requestPaint()
-    onWidthChanged: requestPaint()
-    onHeightChanged: requestPaint()
+    function triggerPaint() {
+        if (visible) {
+            requestPaint()
+        }
+    }
+
+    onVisibleChanged: triggerPaint()
+    onProfileChanged: triggerPaint()
+    onLiveTempChanged: triggerPaint()
+    onLiveDutyChanged: triggerPaint()
+    onWidthChanged: triggerPaint()
+    onHeightChanged: triggerPaint()
 
     function colorWithAlpha(c, alpha) {
         return Qt.rgba(c.r, c.g, c.b, alpha)
     }
 
     onPaint: {
+        if (!visible) {
+            return
+        }
         const ctx = getContext("2d")
         ctx.reset()
         ctx.clearRect(0, 0, width, height)

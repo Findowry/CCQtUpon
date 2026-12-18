@@ -51,6 +51,7 @@ public:
                                   const QString& channelName,
                                   bool success);
     void handleProfileWriteResult(const QString& profileUid, bool success);
+    void resetPendingApply();
 
     QByteArray saveSplitterState() const;
     bool restoreSplitterState(const QByteArray& state);
@@ -84,11 +85,14 @@ private:
     void refreshProfileCombo();
     void refreshProfileMetaAndLiveTemp();
     void populatePointsTable();
+    void schedulePopulatePointsTable();
     void updateCurveLiveTelemetry();
     void updateManualControlsBounds(int minDuty, int maxDuty);
     void updateSelectedFanTelemetryHeader();
     void updateApplyEnabled();
     void refreshMutedPalettes();
+    QStringList findOtherChannelsUsingProfile(const QString& profileUid) const;
+    bool confirmApplySafety(bool needsProfilePut, int minDuty, int maxDuty);
 
     const DeviceInfo* findDevice(const QString& uid) const;
     const ChannelInfo* findChannel(const DeviceInfo& dev, const QString& channelName) const;
@@ -114,9 +118,12 @@ private:
     ProfileInfo m_editingProfile;
     bool m_profileDirty = false;
     bool m_syncingPoints = false;
+    bool m_pointsTableRefreshQueued = false;
     bool m_syncingManual = false;
     bool m_pendingApply = false;
     bool m_pendingProfileChain = false;
+    QString m_pendingDeviceUid;
+    QString m_pendingChannelName;
     QString m_chainDeviceUid;
     QString m_chainChannelName;
     QString m_chainProfileUid;

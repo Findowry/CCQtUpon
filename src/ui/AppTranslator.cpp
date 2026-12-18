@@ -145,6 +145,8 @@ void AppTranslator::initTurkishDictionary()
         "%1 adresindeki coolercontrold servisine ulaşılamıyor. Her 2 saniyede bir yeniden deneniyor...");
     add("Authentication failed (HTTP 401). Please verify your Access Token in Connection Settings.",
         "Kimlik doğrulama başarısız (HTTP 401). Lütfen Bağlantı Ayarları'ndan Access Token'ınızı kontrol edin.");
+    add("Access denied (HTTP 403). Your Access Token lacks required permissions. Please verify your Access Token in Connection Settings.",
+        "Erişim reddedildi (HTTP 403). Access Token'ınız gerekli izinlere sahip değil. Lütfen Bağlantı Ayarları'ndan token'ınızı kontrol edin.");
     add("No Access Token configured. Open Connection Settings to connect to coolercontrold.",
         "Access Token tanımlanmadı. coolercontrold'ye bağlanmak için Bağlantı Ayarları'nı açın.");
     add("Write access denied (HTTP 403). Your Access Token is read-only; enable 'Write Access' to change modes or fan profiles.",
@@ -223,6 +225,30 @@ void AppTranslator::initTurkishDictionary()
     add("Unmanaged mode hands fan control back to hardware / BIOS defaults.",
         "Yönetimsiz mod fan kontrolünü donanım / BIOS varsayılanlarına geri devreder.");
     add("Reset to Hardware Default", "Donanım Varsayılanına Sıfırla");
+    add("Shared Profile Warning", "Paylaşılan Profil Uyarısı");
+    add("Profile '%1' is also used by other channels:\n\n%2\n\n"
+        "Saving changes will update all of these channels. Continue?",
+        "'%1' profili şu diğer kanallar tarafından da kullanılıyor:\n\n%2\n\n"
+        "Değişiklikleri kaydetmek tüm bu kanalları güncelleyecektir. Devam edilsin mi?");
+    add("Thermal Safety Warning", "Termal Güvenlik Uyarısı");
+    add("The following thermal safety issue(s) were detected:\n\n%1\n\n"
+        "Are you sure you want to apply these fan settings?",
+        "Aşağıdaki termal güvenlik uyarıları tespit edildi:\n\n%1\n\n"
+        "Bu fan ayarlarını uygulamak istediğinizden emin misiniz?");
+    add("• Manual fan speed is set to 0%. Stopping a fan may cause hardware overheating.",
+        "• Manuel fan hızı %0 olarak ayarlandı. Fanı durdurmak donanımın aşırı ısınmasına yol açabilir.");
+    add("• Manual fan speed (%1%) is below this channel's minimum rated duty (%2%).",
+        "• Manuel fan hızı (%1%), bu kanalın minimum nominal hızının (%2%) altında.");
+    add("• Fixed profile speed is set to 0%. Stopping a fan may cause hardware overheating.",
+        "• Sabit profil hızı %0 olarak ayarlandı. Fanı durdurmak donanımın aşırı ısınmasına yol açabilir.");
+    add("• Fixed profile speed (%1%) is below this channel's minimum rated duty (%2%).",
+        "• Sabit profil hızı (%1%), bu kanalın minimum nominal hızının (%2%) altında.");
+    add("• The fan curve contains a 0% duty point. Stopping a fan may cause hardware overheating.",
+        "• Fan eğrisi %0 hız noktası içeriyor. Fanı durdurmak donanımın aşırı ısınmasına yol açabilir.");
+    add("• The fan curve contains points below this channel's minimum rated duty (%1%).",
+        "• Fan eğrisi, bu kanalın minimum nominal hızının (%1%) altında noktalar içeriyor.");
+    add("• Inverted fan curve detected: fan speed decreases as temperature rises (%1).",
+        "• Ters fan eğrisi tespit edildi: sıcaklık arttıkça fan hızı düşüyor (%1).");
 
     // AuthDialog
     add("CoolerControl Connection Setup", "CoolerControl Bağlantı Kurulumu");
@@ -230,6 +256,8 @@ void AppTranslator::initTurkishDictionary()
     add("Daemon URL:", "Servis URL:");
     add("Self-signed TLS certificates are accepted automatically only for localhost / 127.0.0.1.",
         "Kendinden imzalı TLS sertifikaları yalnızca localhost / 127.0.0.1 için otomatik kabul edilir.");
+    add("Warning: Using plain HTTP for a remote host sends your Access Token unencrypted over the network. Prefer HTTPS.",
+        "Uyarı: Uzak bir sunucuya düz HTTP ile bağlanmak Access Token'ınızı ağda şifresiz gönderir. HTTPS kullanın.");
     add("Access Token:", "Erişim Anahtarı (Token):");
     add("Paste cc_... token here", "cc_... token'ını buraya yapıştırın");
     add("Show", "Göster");
@@ -241,6 +269,8 @@ void AppTranslator::initTurkishDictionary()
     add("✓ Connected to coolercontrold v%1 (%2)", "✓ coolercontrold v%1 (%2) bağlantısı başarılı");
     add("✗ Authentication failed (HTTP 401): Invalid or expired Access Token.",
         "✗ Kimlik doğrulama başarısız (HTTP 401): Geçersiz veya süresi dolmuş Access Token.");
+    add("✗ Access denied (HTTP 403): Access Token lacks required permissions.",
+        "✗ Erişim reddedildi (HTTP 403): Access Token gerekli izinlere sahip değil.");
     add("✗ Cannot reach coolercontrold: %1", "✗ coolercontrold'ye ulaşılamıyor: %1");
     add("Please enter a valid URL.", "Lütfen geçerli bir URL girin.");
     add("Please enter an Access Token.", "Lütfen bir Access Token girin.");

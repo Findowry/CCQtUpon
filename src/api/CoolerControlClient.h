@@ -49,6 +49,7 @@ public:
 
     ConnectionConfig config() const;
     void setConfig(const ConnectionConfig& config, bool reconnectNow = true);
+    void setPollingIntervals(int pollIntervalMs, int reconnectIntervalMs);
 
     ConnectionState state() const;
     const HealthInfo& lastHealth() const;
@@ -136,6 +137,7 @@ private:
                                     quint64 gen,
                                     const QString& deviceUid,
                                     const QString& channelName);
+    void handleSslRejection();
     void handleTransportOrAuthFailure(QNetworkReply* reply, int httpStatus, bool isWriteOp);
     static QString extractApiError(const QByteArray& body, const QString& fallback);
     static int parseRetryAfterSeconds(QNetworkReply* reply);
@@ -157,6 +159,7 @@ private:
     bool m_statusInFlight = false;
     bool m_handshakeInFlight = false;
     bool m_authFailedForCurrentToken = false;
+    bool m_lastAuthWasForbidden = false;
 
     QList<QPointer<QNetworkReply>> m_activeReplies;
     QSet<QNetworkReply*> m_rejectedSslReplies;

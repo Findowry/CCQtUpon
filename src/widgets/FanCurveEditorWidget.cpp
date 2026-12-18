@@ -477,20 +477,53 @@ void FanCurveEditorWidget::mouseDoubleClickEvent(QMouseEvent* event)
     }
 
     auto [rawTemp, duty] = widgetToPoint(event->position(), plot);
-    double temp = std::clamp(roundStep(rawTemp, 0.5), m_tempMin, m_tempMax);
-    temp = std::round(temp * 10.0) / 10.0;
+    const double baseTemp = std::clamp(roundStep(rawTemp, 0.5), m_tempMin, m_tempMax);
+    double temp = std::round(baseTemp * 10.0) / 10.0;
 
-    // Avoid exact temperature duplicate with an existing point
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        const bool exists = std::any_of(m_points.cbegin(), m_points.cend(), [temp](const auto& pt) {
-            return std::abs(pt.first - temp) < 0.05;
+    auto isColliding = [this](double candidate) {
+        return std::any_of(m_points.cbegin(), m_points.cend(), [candidate](const auto& pt) {
+            return std::abs(pt.first - candidate) < 0.09;
         });
-        if (!exists) {
-            break;
+    };
+
+    if (isColliding(temp)) {
+        bool foundSlot = false;
+        for (int stepIdx = 1; stepIdx <= 200 && !foundSlot; ++stepIdx) {
+            const double delta = stepIdx * 0.5;
+            const double candidates[2] = {
+                std::round((temp + delta) * 10.0) / 10.0,
+                std::round((temp - delta) * 10.0) / 10.0,
+            };
+            for (const double c : candidates) {
+                if (c >= m_tempMin - 0.001 && c <= m_tempMax + 0.001 && !isColliding(c)) {
+                    temp = std::clamp(c, m_tempMin, m_tempMax);
+                    foundSlot = true;
+                    break;
+                }
+            }
         }
-        temp = std::clamp(std::round((temp + 0.5) * 10.0) / 10.0, m_tempMin, m_tempMax);
+        if (!foundSlot) {
+            for (int stepIdx = 1; stepIdx <= 1000 && !foundSlot; ++stepIdx) {
+                const double delta = stepIdx * 0.1;
+                const double candidates[2] = {
+                    std::round((temp + delta) * 10.0) / 10.0,
+                    std::round((temp - delta) * 10.0) / 10.0,
+                };
+                for (const double c : candidates) {
+                    if (c >= m_tempMin - 0.001 && c <= m_tempMax + 0.001 && !isColliding(c)) {
+                        temp = std::clamp(c, m_tempMin, m_tempMax);
+                        foundSlot = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!foundSlot) {
+            return;
+        }
     }
 
+    duty = static_cast<quint8>(std::clamp<int>(duty, m_minDuty, m_maxDuty));
     m_points.append({temp, duty});
     sortPoints();
 

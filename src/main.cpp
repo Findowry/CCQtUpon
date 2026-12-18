@@ -1,16 +1,19 @@
 #include "api/CoolerControlClient.h"
+#include "api/TokenStore.h"
 #include "ui/AppTranslator.h"
 #include "ui/MainWindow.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
-#include <QFile>
-#include <QFileDevice>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QPainter>
 #include <QPixmap>
 #include <QSettings>
+
+#ifndef CCQTUPON_VERSION
+#define CCQTUPON_VERSION "0.1.1"
+#endif
 
 namespace {
 
@@ -58,42 +61,6 @@ QIcon resolveApplicationIcon()
     return fallback;
 }
 
-void migrateLegacyIniToConf()
-{
-    const QSettings confSettings(QSettings::NativeFormat,
-                                 QSettings::UserScope,
-                                 QStringLiteral("ccqtupon"),
-                                 QStringLiteral("ccqtupon"));
-    const QSettings iniSettings(QSettings::IniFormat,
-                                QSettings::UserScope,
-                                QStringLiteral("ccqtupon"),
-                                QStringLiteral("ccqtupon"));
-
-    const QString confPath = confSettings.fileName();
-    const QString iniPath = iniSettings.fileName();
-
-    if (confPath.isEmpty() || iniPath.isEmpty() || confPath == iniPath) {
-        return;
-    }
-    if (QFile::exists(confPath) || !QFile::exists(iniPath)) {
-        return;
-    }
-
-    QSettings target(QSettings::NativeFormat,
-                     QSettings::UserScope,
-                     QStringLiteral("ccqtupon"),
-                     QStringLiteral("ccqtupon"));
-    const QStringList keys = iniSettings.allKeys();
-    for (const QString& key : keys) {
-        target.setValue(key, iniSettings.value(key));
-    }
-    target.sync();
-
-    if (!target.value(QStringLiteral("connection/token")).toString().trimmed().isEmpty()) {
-        QFile::setPermissions(confPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    }
-}
-
 } // namespace
 
 int main(int argc, char* argv[])
@@ -102,12 +69,12 @@ int main(int argc, char* argv[])
     QApplication::setOrganizationName(QStringLiteral("ccqtupon"));
     QApplication::setApplicationName(QStringLiteral("ccqtupon"));
     QApplication::setApplicationDisplayName(QStringLiteral("CCQt Upon"));
-    QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QApplication::setApplicationVersion(QStringLiteral(CCQTUPON_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("ccqtupon"));
     app.setWindowIcon(resolveApplicationIcon());
     QSettings::setDefaultFormat(QSettings::NativeFormat);
 
-    migrateLegacyIniToConf();
+    ccqt::TokenStore::migrateLegacySettingsAndToken();
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Native Qt6 client for CoolerControl v5.1+"));

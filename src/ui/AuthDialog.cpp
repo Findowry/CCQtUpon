@@ -13,6 +13,7 @@
 #include <QPalette>
 #include <QPushButton>
 #include <QToolButton>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -27,6 +28,8 @@ AuthDialog::AuthDialog(CoolerControlClient* client,
     : QDialog(parent)
     , m_client(client)
     , m_translator(translator)
+    , m_initialLanguage(translator != nullptr ? translator->language()
+                                              : AppTranslator::defaultLanguage())
 {
     setModal(true);
     setMinimumWidth(520);
@@ -34,6 +37,7 @@ AuthDialog::AuthDialog(CoolerControlClient* client,
     buildUi(currentConfig, saveTokenLocally);
     retranslateUi();
     refreshMutedPalette();
+    updateUrlWarnings();
 
     if (m_client != nullptr) {
         connect(m_client,
@@ -57,6 +61,7 @@ void AuthDialog::buildUi(const ConnectionConfig& currentConfig, bool saveTokenLo
     m_urlLabel = new QLabel(m_connGroup);
     m_urlEdit = new QLineEdit(currentConfig.baseUrl, m_connGroup);
     m_urlEdit->setPlaceholderText(QStringLiteral("http://localhost:11987"));
+    connect(m_urlEdit, &QLineEdit::textChanged, this, &AuthDialog::updateUrlWarnings);
     form->addRow(m_urlLabel, m_urlEdit);
 
     m_tlsHintLabel = new QLabel(m_connGroup);
@@ -65,6 +70,14 @@ void AuthDialog::buildUi(const ConnectionConfig& currentConfig, bool saveTokenLo
     hintFont.setPointSizeF(std::max(8.0, hintFont.pointSizeF() - 1.0));
     m_tlsHintLabel->setFont(hintFont);
     form->addRow(QString(), m_tlsHintLabel);
+
+    m_insecureHttpWarningLabel = new QLabel(m_connGroup);
+    m_insecureHttpWarningLabel->setWordWrap(true);
+    QFont warnFont = hintFont;
+    warnFont.setBold(true);
+    m_insecureHttpWarningLabel->setFont(warnFont);
+    m_insecureHttpWarningLabel->setVisible(false);
+    form->addRow(QString(), m_insecureHttpWarningLabel);
 
     m_tokenLabel = new QLabel(m_connGroup);
     auto* tokenRow = new QHBoxLayout();
@@ -152,6 +165,35 @@ bool AuthDialog::saveToken() const
     return m_saveTokenCheck->isChecked();
 }
 
+Language AuthDialog::selectedLanguage() const
+{
+    if (m_langCombo == nullptr) {
+        return m_initialLanguage;
+    }
+    return AppTranslator::fromCode(m_langCombo->currentData().toString());
+}
+
+void AuthDialog::reject()
+{
+    if (m_translator != nullptr && m_translator->language() != m_initialLanguage) {
+        m_translator->setLanguage(m_initialLanguage);
+    }
+    QDialog::reject();
+}
+
+void AuthDialog::updateUrlWarnings()
+{
+    if (m_insecureHttpWarningLabel == nullptr || m_urlEdit == nullptr) {
+        return;
+    }
+    const QUrl url(m_urlEdit->text().trimmed(), QUrl::StrictMode);
+    const bool isRemotePlainHttp = url.isValid()
+        && url.scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) == 0
+        && !url.host().isEmpty()
+        && !CoolerControlClient::isLocalHost(url.host());
+    m_insecureHttpWarningLabel->setVisible(isRemotePlainHttp);
+}
+
 void AuthDialog::onTestClicked()
 {
     if (m_client == nullptr || m_testInProgress) {
@@ -197,6 +239,8 @@ void AuthDialog::retranslateUi()
     m_urlLabel->setText(tr("Daemon URL:"));
     m_tlsHintLabel->setText(
         tr("Self-signed TLS certificates are accepted automatically only for localhost / 127.0.0.1."));
+    m_insecureHttpWarningLabel->setText(
+        tr("Warning: Using plain HTTP for a remote host sends your Access Token unencrypted over the network. Prefer HTTPS."));
     m_tokenLabel->setText(tr("Access Token:"));
     m_tokenEdit->setPlaceholderText(tr("Paste cc_... token here"));
     m_toggleTokenButton->setText(m_toggleTokenButton->isChecked() ? tr("Hide") : tr("Show"));
@@ -227,6 +271,12 @@ void AuthDialog::refreshMutedPalette()
     const QColor muted = pal.color(QPalette::PlaceholderText);
     pal.setColor(QPalette::WindowText, muted);
     m_tlsHintLabel->setPalette(pal);
+
+    if (m_insecureHttpWarningLabel != nullptr) {
+        QPalette warnPal = palette();
+        warnPal.setColor(QPalette::WindowText, QColor(196, 105, 16));
+        m_insecureHttpWarningLabel->setPalette(warnPal);
+    }
 }
 
 void AuthDialog::changeEvent(QEvent* event)

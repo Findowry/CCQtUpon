@@ -511,6 +511,153 @@ void testUrlAndTlsHelpers()
     CHECK(!ccqt::CoolerControlClient::isLocalHost(QStringLiteral("example.com")));
 }
 
+void testFractionalDutyAndBoundsSafety()
+{
+    // Qt6 QJsonValue::toInt() silently returns 0 for fractional numbers like 50.5.
+    // Verify our parsers round via toDouble() + std::isfinite() + std::lround() instead.
+    const auto settings = ccqt::parseDeviceSettings(R"json({
+      "settings": [
+        { "channel_name": "fan1", "speed_fixed": 50.5 },
+        { "channel_name": "fan2", "speed_fixed": 99.6 },
+        { "channel_name": "fan3", "speed_fixed": 150.2 },
+        { "channel_name": "fan4", "speed_fixed": -12.3 }
+      ]
+    })json");
+    CHECK(settings.has_value());
+    CHECK(settings->size() == 4);
+    CHECK(settings->at(0).speedFixed == 51);
+    CHECK(settings->at(1).speedFixed == 100);
+    CHECK(settings->at(2).speedFixed == 100);
+    CHECK(settings->at(3).speedFixed == 0);
+
+    const auto profiles = ccqt::parseProfiles(R"json({
+      "profiles": [
+        {
+          "uid": "p-frac-fixed",
+          "name": "Frac Fixed",
+          "function_uid": "0",
+          "p_type": "Fixed",
+          "speed_fixed": 50.5
+        },
+        {
+          "uid": "p-frac-graph",
+          "name": "Frac Graph",
+          "function_uid": "0",
+          "p_type": "Graph",
+          "speed_profile": [[40.0, 50.5], [70.0, 99.6], [85.0, 140.9], [95.0, -5.2]]
+        },
+        {
+          "uid": "p-frac-overlay",
+          "name": "Frac Overlay",
+          "function_uid": "0",
+          "p_type": "Overlay",
+          "offset_profile": [[50.5, -3.6]]
+        }
+      ]
+    })json");
+    CHECK(profiles.has_value());
+    CHECK(profiles->size() == 3);
+    CHECK(profiles->at(0).speedFixed == 51);
+    CHECK(profiles->at(1).speedProfile.size() == 4);
+    CHECK(profiles->at(1).speedProfile.at(0).second == 51);
+    CHECK(profiles->at(1).speedProfile.at(1).second == 100);
+    CHECK(profiles->at(1).speedProfile.at(2).second == 100);
+    CHECK(profiles->at(1).speedProfile.at(3).second == 0);
+    CHECK(profiles->at(2).offsetProfile.size() == 1);
+    CHECK(profiles->at(2).offsetProfile.at(0).first == 51);
+    CHECK(profiles->at(2).offsetProfile.at(0).second == -4);
+
+    // minDuty / maxDuty must be clamped to 0..100 (not 0..255), with maxDuty >= minDuty.
+    const auto devs = ccqt::parseDevices(R"json({
+      "devices": [
+        {
+          "name": "bounds-dev",
+          "type": "Hwmon",
+          "type_index": 1,
+          "uid": "uid-bounds",
+          "info": {
+            "channels": {
+              "fan1": { "speed_options": { "min_duty": -5, "max_duty": 255, "fixed_enabled": true } },
+              "fan2": { "speed_options": { "min_duty": 120, "max_duty": 150, "fixed_enabled": true } },
+              "fan3": { "speed_options": { "min_duty": 70, "max_duty": 30, "fixed_enabled": true } },
+              "fan4": { "speed_options": { "min_duty": 19.6, "max_duty": 84.4, "fixed_enabled": true } }
+            },
+            "temps": {}
+          }
+        }
+      ]
+    })json");
+    CHECK(devs.has_value() && devs->size() == 1);
+    const auto& chs = devs->at(0).channels;
+    CHECK(chs.size() == 4);
+    CHECK(chs.at(0).speedOptions->minDuty == 0 && chs.at(0).speedOptions->maxDuty == 100);
+    CHECK(chs.at(1).speedOptions->minDuty == 100 && chs.at(1).speedOptions->maxDuty == 100);
+    CHECK(chs.at(2).speedOptions->minDuty == 70 && chs.at(2).speedOptions->maxDuty == 70);
+    CHECK(chs.at(3).speedOptions->minDuty == 20 && chs.at(3).speedOptions->maxDuty == 84);
+
+    // Non-finite JSON overflow (1e309) and invalid NaN/Infinity tokens must be rejected safely without UB.
+    CHECK(!ccqt::parseStatus(R"({"devices":[{"type":"Hwmon","uid":"u","status_history":[{"temps":[{"name":"t","temp":1e309}]}]}]})").has_value());
+    CHECK(!ccqt::parseStatus(R"({"devices":[{"type":"Hwmon","uid":"u","status_history":[{"temps":[{"name":"t","temp":NaN}]}]}]})").has_value());
+    CHECK(!ccqt::parseStatus(R"({"devices":[{"type":"Hwmon","uid":"u","status_history":[{"temps":[{"name":"t","temp":Infinity}]}]}]})").has_value());
+
+    // optionalU32 UB protection: > UINT32_MAX (4294967296, 1e20, 1e308) and negative values
+    const auto st = ccqt::parseStatus(R"json({
+      "devices": [
+        {
+          "type": "Hwmon",
+          "type_index": 1,
+          "uid": "uid-ub",
+          "status_history": [
+            {
+              "timestamp": "2026-12-18T00:00:00Z",
+              "temps": [
+                { "name": "ok", "temp": 45.5 }
+              ],
+              "channels": [
+                { "name": "max_ok", "rpm": 4294967295, "freq": 2400.4, "duty": 50.5 },
+                { "name": "overflow", "rpm": 4294967296, "freq": 1e20, "duty": 100.0 },
+                { "name": "huge_float", "rpm": 1e308, "freq": 4294967295.6 },
+                { "name": "negative", "rpm": -5, "freq": -1.5, "watts": 12.5 }
+              ]
+            }
+          ]
+        }
+      ]
+    })json");
+    CHECK(st.has_value() && st->size() == 1);
+    if (st.has_value() && st->size() == 1) {
+        CHECK(st->at(0).temps.size() == 1);
+        CHECK(st->at(0).temps.at(0).name == QLatin1String("ok"));
+        CHECK(st->at(0).channels.size() == 4);
+        CHECK(st->at(0).channels.at(0).rpm == 4294967295u);
+        CHECK(st->at(0).channels.at(0).freq == 2400u);
+        CHECK(st->at(0).channels.at(0).duty == 50.5);
+        CHECK(!st->at(0).channels.at(1).rpm.has_value());
+        CHECK(!st->at(0).channels.at(1).freq.has_value());
+        CHECK(!st->at(0).channels.at(2).rpm.has_value());
+        CHECK(!st->at(0).channels.at(2).freq.has_value());
+        CHECK(!st->at(0).channels.at(3).rpm.has_value());
+        CHECK(!st->at(0).channels.at(3).freq.has_value());
+        CHECK(st->at(0).channels.at(3).watts == 12.5);
+    }
+
+    // Fractional FunctionInfo duty fields
+    const auto fns = ccqt::parseFunctions(R"json({
+      "functions": [
+        {
+          "uid": "fn-frac",
+          "name": "Frac",
+          "f_type": "Standard",
+          "duty_minimum": 2.4,
+          "duty_maximum": 99.6
+        }
+      ]
+    })json");
+    CHECK(fns.has_value() && fns->size() == 1);
+    CHECK(fns->at(0).dutyMinimum == 2);
+    CHECK(fns->at(0).dutyMaximum == 100);
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -523,6 +670,7 @@ int main(int argc, char* argv[])
     testFunctionsAndProfileSerialization();
     testInvalidInputs();
     testUrlAndTlsHelpers();
+    testFractionalDutyAndBoundsSafety();
 
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed.\n";

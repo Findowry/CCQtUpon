@@ -16,6 +16,10 @@ constexpr int kStatusPollIntervalMs = 1000;
 constexpr int kReconnectIntervalMs = 2000;
 constexpr int kModesSyncEveryTicks = 5;
 
+#ifndef CCQTUPON_VERSION
+#define CCQTUPON_VERSION "0.1.1"
+#endif
+
 } // namespace
 
 CoolerControlClient::CoolerControlClient(QObject* parent)
@@ -102,10 +106,17 @@ void CoolerControlClient::setConfig(const ConnectionConfig& config, bool reconne
     }
     m_config.accessToken = m_config.accessToken.trimmed();
     m_authFailedForCurrentToken = false;
+    m_lastAuthWasForbidden = false;
 
     if (reconnectNow) {
         connectToDaemon();
     }
+}
+
+void CoolerControlClient::setPollingIntervals(int pollIntervalMs, int reconnectIntervalMs)
+{
+    m_pollTimer.setInterval(std::max(10, pollIntervalMs));
+    m_reconnectTimer.setInterval(std::max(10, reconnectIntervalMs));
 }
 
 ConnectionState CoolerControlClient::state() const
@@ -127,6 +138,7 @@ void CoolerControlClient::connectToDaemon()
     m_handshakeInFlight = false;
     m_pollTickCount = 0;
     m_authFailedForCurrentToken = false;
+    m_lastAuthWasForbidden = false;
 
     QString normalized;
     if (!isValidBaseUrl(m_config.baseUrl, &normalized)) {
@@ -150,6 +162,7 @@ void CoolerControlClient::connectToDaemon()
 void CoolerControlClient::retryNow()
 {
     m_authFailedForCurrentToken = false;
+    m_lastAuthWasForbidden = false;
     connectToDaemon();
 }
 
@@ -225,10 +238,19 @@ void CoolerControlClient::testConnection(const QString& rawUrl, const QString& a
         }
 
         QNetworkReply* healthReply = m_nam.get(buildRequest(QStringLiteral("/health"), testCfg, true));
-        connect(healthReply, &QNetworkReply::finished, this, [this, healthReply, testGen]() {
+        connect(healthReply, &QNetworkReply::finished, this, [this, healthReply, testGen, testCfg]() {
             healthReply->deleteLater();
-            m_rejectedSslReplies.remove(healthReply);
+            const bool healthSslRejected = m_rejectedSslReplies.remove(healthReply);
             if (testGen != m_testGen) {
+                return;
+            }
+
+            if (healthSslRejected) {
+                const QString host = QUrl(testCfg.baseUrl).host();
+                emit connectionTestFinished(
+                    false,
+                    tr("TLS certificate rejected for non-local host: %1").arg(host),
+                    HealthInfo{});
                 return;
             }
 
@@ -239,6 +261,14 @@ void CoolerControlClient::testConnection(const QString& rawUrl, const QString& a
                 emit connectionTestFinished(
                     false,
                     tr("✗ Authentication failed (HTTP 401): Invalid or expired Access Token."),
+                    HealthInfo{});
+                return;
+            }
+
+            if (status == 403) {
+                emit connectionTestFinished(
+                    false,
+                    tr("✗ Access denied (HTTP 403): Access Token lacks required permissions."),
                     HealthInfo{});
                 return;
             }
@@ -304,7 +334,12 @@ void CoolerControlClient::activateMode(const QString& modeUid)
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
 
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+        if (sslRejected) {
+            handleSslRejection();
+            return;
+        }
+
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
             if (status == 403) {
                 emit writeOperationFailed(
                     {},
@@ -440,7 +475,12 @@ void CoolerControlClient::updateProfile(const ProfileInfo& profile)
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
 
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+        if (sslRejected) {
+            handleSslRejection();
+            return;
+        }
+
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
             if (status == 403) {
                 emit profileUpdateFailed(
                     uid,
@@ -458,6 +498,7 @@ void CoolerControlClient::updateProfile(const ProfileInfo& profile)
             }
             if (status == 401 || status == 429 || status == 0) {
                 handleTransportOrAuthFailure(reply, status, true);
+                return;
             }
             emit profileUpdateFailed(
                 uid,
@@ -486,7 +527,12 @@ void CoolerControlClient::handleChannelWriteFinished(QNetworkReply* reply,
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const QByteArray body = reply->readAll();
 
-    if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+    if (sslRejected) {
+        handleSslRejection();
+        return;
+    }
+
+    if (reply->error() != QNetworkReply::NoError || status >= 400) {
         if (status == 403) {
             emit writeOperationFailed(
                 deviceUid,
@@ -506,6 +552,7 @@ void CoolerControlClient::handleChannelWriteFinished(QNetworkReply* reply,
         }
         if (status == 401 || status == 429 || status == 0) {
             handleTransportOrAuthFailure(reply, status, true);
+            return;
         }
         emit writeOperationFailed(
             deviceUid,
@@ -568,28 +615,27 @@ void CoolerControlClient::onReconnectTimeout()
     connect(reply, &QNetworkReply::finished, this, [this, reply, gen]() {
         reply->deleteLater();
         m_activeReplies.removeAll(reply);
-        m_handshakeInFlight = false;
         const bool sslRejected = m_rejectedSslReplies.remove(reply);
         if (gen != m_sessionGen) {
             return;
         }
+        m_handshakeInFlight = false;
 
         if (sslRejected) {
-            const QString host = QUrl(m_config.baseUrl).host();
-            setState(ConnectionState::Disconnected);
-            m_reconnectTimer.stop();
-            emit connectionError(tr("TLS certificate rejected for non-local host: %1").arg(host));
+            handleSslRejection();
             return;
         }
 
         if (reply->error() == QNetworkReply::NoError && parseHandshake(reply->readAll())) {
             if (m_authFailedForCurrentToken) {
-                // Daemon is reachable, but current token already got 401; do not spam auth attempts
+                // Daemon is reachable, but current token already got 401/403; do not spam auth attempts
                 // and trigger coolercontrold auth_throttle. Keep AuthError until user updates/retries.
                 if (m_state != ConnectionState::AuthError) {
                     setState(ConnectionState::AuthError);
                     emit authenticationRequired(
-                        tr("Authentication failed (HTTP 401). Please verify your Access Token in Connection Settings."));
+                        m_lastAuthWasForbidden
+                            ? tr("Access denied (HTTP 403). Your Access Token lacks required permissions. Please verify your Access Token in Connection Settings.")
+                            : tr("Authentication failed (HTTP 401). Please verify your Access Token in Connection Settings."));
                 }
                 return;
             }
@@ -621,7 +667,8 @@ QNetworkRequest CoolerControlClient::buildRequest(const QString& path,
     const QUrl url(cfg.baseUrl + path);
     QNetworkRequest req(url);
     req.setTransferTimeout(kRequestTimeoutMs);
-    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("CCQtUpon/0.1.0"));
+    req.setHeader(QNetworkRequest::UserAgentHeader,
+                  QStringLiteral("CCQtUpon/" CCQTUPON_VERSION));
     req.setRawHeader("Accept", "application/json");
     if (withAuth) {
         applyAuth(req, cfg);
@@ -708,9 +755,7 @@ void CoolerControlClient::fetchHealth()
         }
 
         if (sslRejected) {
-            const QString host = QUrl(m_config.baseUrl).host();
-            setState(ConnectionState::Disconnected);
-            emit connectionError(tr("TLS certificate rejected for non-local host: %1").arg(host));
+            handleSslRejection();
             return;
         }
 
@@ -730,6 +775,7 @@ void CoolerControlClient::fetchHealth()
 
         m_lastHealth = *health;
         m_authFailedForCurrentToken = false;
+        m_lastAuthWasForbidden = false;
         emit healthUpdated(m_lastHealth);
         setState(ConnectionState::Connected);
         m_reconnectTimer.stop();
@@ -752,9 +798,14 @@ void CoolerControlClient::fetchDevices()
             return;
         }
 
+        if (sslRejected) {
+            handleSslRejection();
+            return;
+        }
+
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
             handleTransportOrAuthFailure(reply, status, false);
             return;
         }
@@ -781,15 +832,20 @@ void CoolerControlClient::fetchStatus()
     connect(reply, &QNetworkReply::finished, this, [this, reply, gen]() {
         reply->deleteLater();
         m_activeReplies.removeAll(reply);
-        m_statusInFlight = false;
         const bool sslRejected = m_rejectedSslReplies.remove(reply);
         if (gen != m_sessionGen) {
+            return;
+        }
+        m_statusInFlight = false;
+
+        if (sslRejected) {
+            handleSslRejection();
             return;
         }
 
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
             handleTransportOrAuthFailure(reply, status, false);
             return;
         }
@@ -814,9 +870,14 @@ void CoolerControlClient::fetchModes()
             return;
         }
 
+        if (sslRejected) {
+            handleSslRejection();
+            return;
+        }
+
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
             handleTransportOrAuthFailure(reply, status, false);
             return;
         }
@@ -841,9 +902,14 @@ void CoolerControlClient::fetchActiveModes()
             return;
         }
 
+        if (sslRejected) {
+            handleSslRejection();
+            return;
+        }
+
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
             handleTransportOrAuthFailure(reply, status, false);
             return;
         }
@@ -868,9 +934,14 @@ void CoolerControlClient::fetchProfiles()
             return;
         }
 
+        if (sslRejected) {
+            handleSslRejection();
+            return;
+        }
+
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
             handleTransportOrAuthFailure(reply, status, false);
             return;
         }
@@ -895,9 +966,14 @@ void CoolerControlClient::fetchFunctions()
             return;
         }
 
+        if (sslRejected) {
+            handleSslRejection();
+            return;
+        }
+
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
             handleTransportOrAuthFailure(reply, status, false);
             return;
         }
@@ -917,8 +993,13 @@ void CoolerControlClient::fetchOverrides()
     connect(reply, &QNetworkReply::finished, this, [this, reply, gen]() {
         reply->deleteLater();
         m_activeReplies.removeAll(reply);
-        m_rejectedSslReplies.remove(reply);
+        const bool sslRejected = m_rejectedSslReplies.remove(reply);
         if (gen != m_sessionGen) {
+            return;
+        }
+
+        if (sslRejected) {
+            handleSslRejection();
             return;
         }
 
@@ -960,10 +1041,15 @@ void CoolerControlClient::fetchDeviceSettings(const QString& deviceUid)
             return;
         }
 
+        if (sslRejected) {
+            handleSslRejection();
+            return;
+        }
+
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray body = reply->readAll();
-        if (sslRejected || reply->error() != QNetworkReply::NoError || status >= 400) {
-            if (status == 401 || status == 429 || status == 0) {
+        if (reply->error() != QNetworkReply::NoError || status >= 400) {
+            if (status == 401 || status == 403 || status == 429 || status == 0) {
                 handleTransportOrAuthFailure(reply, status, false);
             }
             return;
@@ -973,6 +1059,14 @@ void CoolerControlClient::fetchDeviceSettings(const QString& deviceUid)
             emit deviceSettingsUpdated(deviceUid, *parsed);
         }
     });
+}
+
+void CoolerControlClient::handleSslRejection()
+{
+    stopTimers();
+    const QString host = QUrl(m_config.baseUrl).host();
+    setState(ConnectionState::Disconnected);
+    emit connectionError(tr("TLS certificate rejected for non-local host: %1").arg(host));
 }
 
 void CoolerControlClient::handleTransportOrAuthFailure(QNetworkReply* reply,
@@ -986,6 +1080,7 @@ void CoolerControlClient::handleTransportOrAuthFailure(QNetworkReply* reply,
 
     if (httpStatus == 401) {
         m_authFailedForCurrentToken = true;
+        m_lastAuthWasForbidden = false;
         setState(ConnectionState::AuthError);
         startOfflineWatch();
         emit authenticationRequired(
@@ -994,10 +1089,12 @@ void CoolerControlClient::handleTransportOrAuthFailure(QNetworkReply* reply,
     }
 
     if (httpStatus == 403 && !isWriteOp) {
+        m_authFailedForCurrentToken = true;
+        m_lastAuthWasForbidden = true;
         setState(ConnectionState::AuthError);
         startOfflineWatch();
         emit authenticationRequired(
-            tr("Authentication failed (HTTP 401). Please verify your Access Token in Connection Settings."));
+            tr("Access denied (HTTP 403). Your Access Token lacks required permissions. Please verify your Access Token in Connection Settings."));
         return;
     }
 

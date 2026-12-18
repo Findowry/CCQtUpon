@@ -1,17 +1,16 @@
 # Maintainer: Findowry
 pkgname=ccqtupon
 _reponame=CCQtUpon
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Ultra-lightweight native Qt6 desktop client and Plasma 6 widget for CoolerControl v5.1+"
 arch=('x86_64' 'aarch64')
 url="https://github.com/Findowry/CCQtUpon"
 license=('MIT')
-depends=('qt6-base')
+depends=('glibc' 'gcc-libs' 'qt6-base' 'coolercontrold')
 makedepends=('cmake' 'ninja')
 optdepends=(
-    'coolercontrold: CoolerControl daemon if you are running CCQt Upon locally'
-    'coolercontrol: CoolerControl UI'
+    'coolercontrol: CoolerControl GUI web interface'
     'plasma-workspace: for the optional Plasma 6 fan control plasmoid'
 )
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Findowry/CCQtUpon/archive/refs/tags/v$pkgver.tar.gz")
@@ -22,7 +21,8 @@ build() {
     cmake -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=None \
         -DCMAKE_INSTALL_PREFIX=/usr \
-        -Wno-author
+        -DBUILD_TESTING=ON \
+        -Wno-dev
     cmake --build build
 }
 

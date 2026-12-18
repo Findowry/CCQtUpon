@@ -35,7 +35,7 @@ KCM.SimpleKCM {
             QQC2.ToolButton {
                 id: showTokenBtn
                 checkable: true
-                icon.name: checked ? "visibility-off" : "visibility"
+                icon.name: checked ? "password-show-off" : "password-show-on"
                 QQC2.ToolTip.text: checked ? i18n("Hide token") : i18n("Show token")
                 QQC2.ToolTip.visible: hovered
             }

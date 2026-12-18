@@ -1,5 +1,6 @@
 #include "ui/MainWindow.h"
 
+#include "api/TokenStore.h"
 #include "ui/AboutDialog.h"
 #include "ui/AuthDialog.h"
 #include "ui/CoolingTabWidget.h"
@@ -130,15 +131,6 @@ void MainWindow::buildUi()
     modesLayout->setSpacing(4);
     m_modesList = new QListWidget(m_modesGroup);
     m_modesList->setSelectionMode(QAbstractItemView::SingleSelection);
-    connect(m_modesList, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        if (item == nullptr) {
-            return;
-        }
-        const QString uid = item->data(Qt::UserRole).toString();
-        if (!uid.isEmpty()) {
-            m_client->activateMode(uid);
-        }
-    });
     connect(m_modesList, &QListWidget::itemActivated, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
             return;
@@ -412,7 +404,7 @@ void MainWindow::loadSettings()
     cfg.baseUrl = CoolerControlClient::isValidBaseUrl(savedUrl, &normalized)
         ? normalized
         : QStringLiteral("http://localhost:11987");
-    cfg.accessToken = settings.value(QStringLiteral("connection/token")).toString().trimmed();
+    cfg.accessToken = TokenStore::loadToken();
     cfg.authMode = AuthMode::AccessToken;
     m_client->setConfig(cfg, false);
 }
@@ -439,16 +431,15 @@ void MainWindow::saveConnectionSettings(const ConnectionConfig& cfg, bool saveTo
     QSettings settings;
     settings.setValue(QStringLiteral("connection/url"), cfg.baseUrl);
     settings.setValue(QStringLiteral("connection/save_token"), saveToken);
-    if (saveToken && !cfg.accessToken.isEmpty()) {
-        settings.setValue(QStringLiteral("connection/token"), cfg.accessToken);
-    } else {
+    if (settings.contains(QStringLiteral("connection/token"))) {
         settings.remove(QStringLiteral("connection/token"));
     }
     settings.sync();
 
     if (saveToken && !cfg.accessToken.isEmpty()) {
-        QFile::setPermissions(settings.fileName(),
-                              QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        TokenStore::saveToken(cfg.accessToken);
+    } else {
+        TokenStore::removeToken();
     }
 }
 
@@ -474,17 +465,15 @@ void MainWindow::startInitialConnection()
 void MainWindow::openAuthDialog()
 {
     AuthDialog dlg(m_client, m_translator, m_client->config(), m_saveToken, this);
-    connect(&dlg, &AuthDialog::languageChanged, this, [this](Language lang) {
-        QSettings settings;
-        settings.setValue(QStringLiteral("ui/language"), AppTranslator::toCode(lang));
-        settings.sync();
-        if (m_langEnAction != nullptr && m_langTrAction != nullptr) {
-            m_langEnAction->setChecked(lang == Language::English);
-            m_langTrAction->setChecked(lang == Language::Turkish);
-        }
-    });
 
     if (dlg.exec() == QDialog::Accepted) {
+        const Language chosenLang = dlg.selectedLanguage();
+        setLanguageAndPersist(chosenLang);
+        if (m_langEnAction != nullptr && m_langTrAction != nullptr) {
+            m_langEnAction->setChecked(chosenLang == Language::English);
+            m_langTrAction->setChecked(chosenLang == Language::Turkish);
+        }
+
         const ConnectionConfig newCfg = dlg.resultConfig();
         saveConnectionSettings(newCfg, dlg.saveToken());
         m_banner->clear();
@@ -523,6 +512,9 @@ void MainWindow::changeEvent(QEvent* event)
 void MainWindow::onConnectionStateChanged(ConnectionState state)
 {
     m_connState = state;
+    if (m_coolingTab != nullptr) {
+        m_coolingTab->resetPendingApply();
+    }
     if (state == ConnectionState::Connected) {
         m_banner->clear();
     }
@@ -532,6 +524,9 @@ void MainWindow::onConnectionStateChanged(ConnectionState state)
 
 void MainWindow::onConnectionError(const QString& message)
 {
+    if (m_coolingTab != nullptr) {
+        m_coolingTab->resetPendingApply();
+    }
     const StatusBanner::Severity sev = (m_connState == ConnectionState::RateLimited)
         ? StatusBanner::Severity::Warning
         : StatusBanner::Severity::Error;
@@ -540,6 +535,9 @@ void MainWindow::onConnectionError(const QString& message)
 
 void MainWindow::onAuthenticationRequired(const QString& reason)
 {
+    if (m_coolingTab != nullptr) {
+        m_coolingTab->resetPendingApply();
+    }
     m_banner->showMessage(StatusBanner::Severity::Error, reason, true, true, false);
 }
 

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace ccqt {
 namespace {
@@ -44,46 +45,81 @@ QString readTypeField(const QJsonObject& obj)
     return {};
 }
 
-quint8 clampU8(int value, quint8 fallback = 0)
+std::optional<double> optionalFiniteDouble(const QJsonValue& val)
 {
-    if (value < 0) {
-        return 0;
+    if (!val.isDouble()) {
+        return std::nullopt;
     }
-    if (value > 255) {
-        return 255;
+    const double d = val.toDouble();
+    if (!std::isfinite(d)) {
+        return std::nullopt;
     }
-    Q_UNUSED(fallback)
-    return static_cast<quint8>(value);
+    return d;
+}
+
+int readClampedInt(const QJsonValue& val, int minVal, int maxVal, int fallback)
+{
+    const auto d = optionalFiniteDouble(val);
+    if (!d.has_value()) {
+        return fallback;
+    }
+    if (*d <= static_cast<double>(minVal)) {
+        return minVal;
+    }
+    if (*d >= static_cast<double>(maxVal)) {
+        return maxVal;
+    }
+    return static_cast<int>(std::clamp<long>(std::lround(*d), minVal, maxVal));
+}
+
+quint8 readClampedU8(const QJsonValue& val, quint8 minVal, quint8 maxVal, quint8 fallback)
+{
+    return static_cast<quint8>(readClampedInt(val, minVal, maxVal, fallback));
 }
 
 std::optional<double> optionalDouble(const QJsonObject& obj, const QString& key)
 {
-    const QJsonValue val = obj.value(key);
-    if (val.isDouble()) {
-        return val.toDouble();
-    }
-    return std::nullopt;
+    return optionalFiniteDouble(obj.value(key));
 }
 
 std::optional<quint32> optionalU32(const QJsonObject& obj, const QString& key)
 {
-    const QJsonValue val = obj.value(key);
-    if (val.isDouble()) {
-        const double d = val.toDouble();
-        if (d >= 0.0) {
-            return static_cast<quint32>(d);
-        }
+    const auto d = optionalFiniteDouble(obj.value(key));
+    if (!d.has_value()) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    if (*d < 0.0) {
+        return std::nullopt;
+    }
+    const double rounded = std::round(*d);
+    if (!std::isfinite(rounded) || rounded < 0.0
+        || rounded > static_cast<double>(std::numeric_limits<quint32>::max())) {
+        return std::nullopt;
+    }
+    return static_cast<quint32>(rounded);
 }
 
-std::optional<quint8> optionalU8(const QJsonObject& obj, const QString& key)
+std::optional<quint8> optionalClampedU8(const QJsonValue& val, quint8 minVal = 0, quint8 maxVal = 255)
 {
-    const QJsonValue val = obj.value(key);
-    if (val.isDouble()) {
-        return clampU8(val.toInt());
+    const auto d = optionalFiniteDouble(val);
+    if (!d.has_value()) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    if (*d <= static_cast<double>(minVal)) {
+        return minVal;
+    }
+    if (*d >= static_cast<double>(maxVal)) {
+        return maxVal;
+    }
+    return static_cast<quint8>(std::clamp<long>(std::lround(*d), minVal, maxVal));
+}
+
+std::optional<quint8> optionalU8(const QJsonObject& obj,
+                                 const QString& key,
+                                 quint8 minVal = 0,
+                                 quint8 maxVal = 255)
+{
+    return optionalClampedU8(obj.value(key), minVal, maxVal);
 }
 
 ChannelSetting parseSettingObject(const QJsonObject& obj)
@@ -96,7 +132,7 @@ ChannelSetting parseSettingObject(const QJsonObject& obj)
         setting.resetToDefault = resetVal.toBool(false);
     }
 
-    if (const auto fixed = optionalU8(obj, QStringLiteral("speed_fixed"))) {
+    if (const auto fixed = optionalU8(obj, QStringLiteral("speed_fixed"), 0, 100)) {
         setting.speedFixed = fixed;
     }
 
@@ -166,8 +202,14 @@ std::optional<HealthInfo> parseHealth(const QByteArray& data)
         const QJsonObject details = detailsVal.toObject();
         info.version = details.value(QStringLiteral("version")).toString();
         info.uptime = details.value(QStringLiteral("uptime")).toString();
-        info.warnings = details.value(QStringLiteral("warnings")).toInt(0);
-        info.errors = details.value(QStringLiteral("errors")).toInt(0);
+        info.warnings = readClampedInt(details.value(QStringLiteral("warnings")),
+                                       0,
+                                       std::numeric_limits<int>::max(),
+                                       0);
+        info.errors = readClampedInt(details.value(QStringLiteral("errors")),
+                                     0,
+                                     std::numeric_limits<int>::max(),
+                                     0);
     }
 
     const QJsonValue systemVal = root->value(QStringLiteral("system"));
@@ -210,18 +252,18 @@ std::optional<QVector<DeviceInfo>> parseDevices(const QByteArray& data)
         dev.uid = uid;
         dev.name = obj.value(QStringLiteral("name")).toString();
         dev.type = readTypeField(obj);
-        dev.typeIndex = clampU8(obj.value(QStringLiteral("type_index")).toInt(0));
+        dev.typeIndex = readClampedU8(obj.value(QStringLiteral("type_index")), 0, 255, 0);
 
         const QJsonObject infoObj = obj.value(QStringLiteral("info")).toObject();
         if (infoObj.value(QStringLiteral("model")).isString()) {
             dev.model = infoObj.value(QStringLiteral("model")).toString();
         }
-        dev.tempMin = clampU8(infoObj.value(QStringLiteral("temp_min")).toInt(0));
-        dev.tempMax = clampU8(infoObj.value(QStringLiteral("temp_max")).toInt(100));
-        const int minLen = std::max(2, infoObj.value(QStringLiteral("profile_min_length")).toInt(2));
-        const int maxLen = std::max(minLen, infoObj.value(QStringLiteral("profile_max_length")).toInt(21));
-        dev.profileMinLength = clampU8(minLen);
-        dev.profileMaxLength = clampU8(maxLen);
+        dev.tempMin = readClampedU8(infoObj.value(QStringLiteral("temp_min")), 0, 255, 0);
+        dev.tempMax = readClampedU8(infoObj.value(QStringLiteral("temp_max")), 0, 255, 100);
+        const int minLen = readClampedInt(infoObj.value(QStringLiteral("profile_min_length")), 2, 255, 2);
+        const int maxLen = readClampedInt(infoObj.value(QStringLiteral("profile_max_length")), minLen, 255, 21);
+        dev.profileMinLength = static_cast<quint8>(minLen);
+        dev.profileMaxLength = static_cast<quint8>(maxLen);
 
         const QJsonObject drvObj = infoObj.value(QStringLiteral("driver_info")).toObject();
         dev.driverInfo.drvType = drvObj.value(QStringLiteral("drv_type")).toString();
@@ -253,8 +295,11 @@ std::optional<QVector<DeviceInfo>> parseDevices(const QByteArray& data)
             if (chObj.value(QStringLiteral("speed_options")).isObject()) {
                 const QJsonObject soObj = chObj.value(QStringLiteral("speed_options")).toObject();
                 SpeedOptions so;
-                so.minDuty = clampU8(soObj.value(QStringLiteral("min_duty")).toInt(0));
-                so.maxDuty = clampU8(soObj.value(QStringLiteral("max_duty")).toInt(100));
+                so.minDuty = readClampedU8(soObj.value(QStringLiteral("min_duty")), 0, 100, 0);
+                so.maxDuty = readClampedU8(soObj.value(QStringLiteral("max_duty")), 0, 100, 100);
+                if (so.maxDuty < so.minDuty) {
+                    so.maxDuty = so.minDuty;
+                }
                 so.fixedEnabled = soObj.value(QStringLiteral("fixed_enabled")).toBool(false);
                 if (soObj.value(QStringLiteral("extension")).isString()) {
                     so.extension = soObj.value(QStringLiteral("extension")).toString();
@@ -283,7 +328,7 @@ std::optional<QVector<DeviceInfo>> parseDevices(const QByteArray& data)
             if (tObj.value(QStringLiteral("label")).isString()) {
                 t.label = tObj.value(QStringLiteral("label")).toString();
             }
-            t.number = clampU8(tObj.value(QStringLiteral("number")).toInt(0));
+            t.number = readClampedU8(tObj.value(QStringLiteral("number")), 0, 255, 0);
             dev.temps.append(std::move(t));
         }
 
@@ -340,7 +385,7 @@ std::optional<QVector<DeviceStatus>> parseStatus(const QByteArray& data)
         DeviceStatus st;
         st.uid = uid;
         st.type = readTypeField(obj);
-        st.typeIndex = clampU8(obj.value(QStringLiteral("type_index")).toInt(0));
+        st.typeIndex = readClampedU8(obj.value(QStringLiteral("type_index")), 0, 255, 0);
         st.timestamp = lastObj.value(QStringLiteral("timestamp")).toString();
 
         const QJsonArray tempsArr = lastObj.value(QStringLiteral("temps")).toArray();
@@ -351,13 +396,13 @@ std::optional<QVector<DeviceStatus>> parseStatus(const QByteArray& data)
             }
             const QJsonObject tObj = tVal.toObject();
             const QString tName = tObj.value(QStringLiteral("name")).toString();
-            const QJsonValue tempVal = tObj.value(QStringLiteral("temp"));
-            if (tName.isEmpty() || !tempVal.isDouble()) {
+            const auto tempVal = optionalFiniteDouble(tObj.value(QStringLiteral("temp")));
+            if (tName.isEmpty() || !tempVal.has_value()) {
                 continue;
             }
             TempReading reading;
             reading.name = tName;
-            reading.temp = tempVal.toDouble();
+            reading.temp = *tempVal;
             st.temps.append(std::move(reading));
         }
 
@@ -534,7 +579,7 @@ std::optional<QVector<ProfileInfo>> parseProfiles(const QByteArray& data)
             p.type = QStringLiteral("Default");
         }
 
-        p.speedFixed = optionalU8(obj, QStringLiteral("speed_fixed"));
+        p.speedFixed = optionalU8(obj, QStringLiteral("speed_fixed"), 0, 100);
         p.tempMin = optionalDouble(obj, QStringLiteral("temp_min"));
         p.tempMax = optionalDouble(obj, QStringLiteral("temp_max"));
 
@@ -547,8 +592,12 @@ std::optional<QVector<ProfileInfo>> parseProfiles(const QByteArray& data)
                     continue;
                 }
                 const QJsonArray pt = ptVal.toArray();
-                if (pt.size() >= 2 && pt.at(0).isDouble() && pt.at(1).isDouble()) {
-                    p.speedProfile.append({pt.at(0).toDouble(), clampU8(pt.at(1).toInt())});
+                if (pt.size() >= 2) {
+                    const auto tempVal = optionalFiniteDouble(pt.at(0));
+                    const auto dutyVal = optionalClampedU8(pt.at(1), 0, 100);
+                    if (tempVal.has_value() && dutyVal.has_value()) {
+                        p.speedProfile.append({*tempVal, *dutyVal});
+                    }
                 }
             }
         }
@@ -587,10 +636,13 @@ std::optional<QVector<ProfileInfo>> parseProfiles(const QByteArray& data)
                     continue;
                 }
                 const QJsonArray pt = ptVal.toArray();
-                if (pt.size() >= 2 && pt.at(0).isDouble() && pt.at(1).isDouble()) {
-                    const quint8 duty = clampU8(pt.at(0).toInt());
-                    const qint8 off = static_cast<qint8>(std::clamp(pt.at(1).toInt(), -128, 127));
-                    p.offsetProfile.append({duty, off});
+                if (pt.size() >= 2) {
+                    const auto dutyVal = optionalClampedU8(pt.at(0), 0, 100);
+                    const auto offVal = optionalFiniteDouble(pt.at(1));
+                    if (dutyVal.has_value() && offVal.has_value()) {
+                        const qint8 off = static_cast<qint8>(readClampedInt(pt.at(1), -128, 127, 0));
+                        p.offsetProfile.append({*dutyVal, off});
+                    }
                 }
             }
         }
@@ -634,12 +686,12 @@ std::optional<QVector<FunctionInfo>> parseFunctions(const QByteArray& data)
         if (fn.type.isEmpty()) {
             fn.type = QStringLiteral("Identity");
         }
-        fn.dutyMinimum = clampU8(obj.value(QStringLiteral("duty_minimum")).toInt(2));
-        fn.dutyMaximum = clampU8(obj.value(QStringLiteral("duty_maximum")).toInt(100));
+        fn.dutyMinimum = readClampedU8(obj.value(QStringLiteral("duty_minimum")), 0, 100, 2);
+        fn.dutyMaximum = readClampedU8(obj.value(QStringLiteral("duty_maximum")), 0, 100, 100);
         fn.stepSizeMinDecreasing =
-            clampU8(obj.value(QStringLiteral("step_size_min_decreasing")).toInt(0));
+            readClampedU8(obj.value(QStringLiteral("step_size_min_decreasing")), 0, 100, 0);
         fn.stepSizeMaxDecreasing =
-            clampU8(obj.value(QStringLiteral("step_size_max_decreasing")).toInt(0));
+            readClampedU8(obj.value(QStringLiteral("step_size_max_decreasing")), 0, 100, 0);
         fn.thresholdHopping = obj.value(QStringLiteral("threshold_hopping")).toBool(true);
         fn.bypassMinAtExtremes = obj.value(QStringLiteral("bypass_min_at_extremes")).toBool(false);
         fn.deviance = optionalDouble(obj, QStringLiteral("deviance"));
