@@ -1,11 +1,11 @@
 #include "models/CoolerControlModels.h"
 
-#include <QCollator>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QStringView>
 
 #include <algorithm>
 #include <cmath>
@@ -14,12 +14,80 @@
 namespace ccqt {
 namespace {
 
-QCollator makeNaturalCollator()
+bool isAsciiDigit(QChar c)
 {
-    QCollator collator;
-    collator.setNumericMode(true);
-    collator.setCaseSensitivity(Qt::CaseInsensitive);
-    return collator;
+    return c >= QLatin1Char('0') && c <= QLatin1Char('9');
+}
+
+// Locale-independent natural comparison (ASCII digit runs compared numerically,
+// text segments compared case-insensitively) so sorting never breaks under C/POSIX locale.
+int naturalCompare(QStringView a, QStringView b)
+{
+    qsizetype i = 0;
+    qsizetype j = 0;
+    int firstZeroTieBreak = 0;
+
+    while (i < a.size() && j < b.size()) {
+        if (isAsciiDigit(a.at(i)) && isAsciiDigit(b.at(j))) {
+            const qsizetype iStart = i;
+            const qsizetype jStart = j;
+            while (i < a.size() && isAsciiDigit(a.at(i))) {
+                ++i;
+            }
+            while (j < b.size() && isAsciiDigit(b.at(j))) {
+                ++j;
+            }
+
+            qsizetype iSig = iStart;
+            while (iSig < i && a.at(iSig) == QLatin1Char('0')) {
+                ++iSig;
+            }
+            qsizetype jSig = jStart;
+            while (jSig < j && b.at(jSig) == QLatin1Char('0')) {
+                ++jSig;
+            }
+
+            const qsizetype lenA = i - iSig;
+            const qsizetype lenB = j - jSig;
+            if (lenA != lenB) {
+                return lenA < lenB ? -1 : 1;
+            }
+
+            for (qsizetype k = 0; k < lenA; ++k) {
+                const QChar da = a.at(iSig + k);
+                const QChar db = b.at(jSig + k);
+                if (da != db) {
+                    return da < db ? -1 : 1;
+                }
+            }
+
+            if (firstZeroTieBreak == 0) {
+                const qsizetype rawLenA = i - iStart;
+                const qsizetype rawLenB = j - jStart;
+                if (rawLenA != rawLenB) {
+                    firstZeroTieBreak = (rawLenA < rawLenB) ? -1 : 1;
+                }
+            }
+        } else {
+            const QChar ca = a.at(i).toCaseFolded();
+            const QChar cb = b.at(j).toCaseFolded();
+            if (ca != cb) {
+                return ca < cb ? -1 : 1;
+            }
+            ++i;
+            ++j;
+        }
+    }
+
+    if (i < a.size() || j < b.size()) {
+        return i == a.size() ? -1 : 1;
+    }
+    return firstZeroTieBreak;
+}
+
+bool naturalLessThan(QStringView a, QStringView b)
+{
+    return naturalCompare(a, b) < 0;
 }
 
 std::optional<QJsonObject> parseRootObject(const QByteArray& data)
@@ -233,7 +301,6 @@ std::optional<QVector<DeviceInfo>> parseDevices(const QByteArray& data)
         return std::nullopt;
     }
 
-    const QCollator collator = makeNaturalCollator();
     const QJsonArray devicesArr = devicesVal.toArray();
     QVector<DeviceInfo> result;
     result.reserve(devicesArr.size());
@@ -309,11 +376,11 @@ std::optional<QVector<DeviceInfo>> parseDevices(const QByteArray& data)
             dev.channels.append(std::move(ch));
         }
 
-        std::sort(dev.channels.begin(), dev.channels.end(), [&collator](const ChannelInfo& a, const ChannelInfo& b) {
+        std::sort(dev.channels.begin(), dev.channels.end(), [](const ChannelInfo& a, const ChannelInfo& b) {
             if (a.isControllable() != b.isControllable()) {
                 return a.isControllable();
             }
-            return collator.compare(a.name, b.name) < 0;
+            return naturalLessThan(a.name, b.name);
         });
 
         const QJsonObject tempsObj = infoObj.value(QStringLiteral("temps")).toObject();
@@ -332,11 +399,11 @@ std::optional<QVector<DeviceInfo>> parseDevices(const QByteArray& data)
             dev.temps.append(std::move(t));
         }
 
-        std::sort(dev.temps.begin(), dev.temps.end(), [&collator](const TempInfo& a, const TempInfo& b) {
+        std::sort(dev.temps.begin(), dev.temps.end(), [](const TempInfo& a, const TempInfo& b) {
             if (a.number != b.number) {
                 return a.number < b.number;
             }
-            return collator.compare(a.name, b.name) < 0;
+            return naturalLessThan(a.name, b.name);
         });
 
         result.append(std::move(dev));
@@ -872,7 +939,6 @@ QString resolveChannelDisplayName(const QString& deviceUid,
 
 void sortDevicesForDisplay(QVector<DeviceInfo>& devices, const NameOverrides& overrides)
 {
-    const QCollator collator = makeNaturalCollator();
     std::sort(devices.begin(), devices.end(), [&](const DeviceInfo& a, const DeviceInfo& b) {
         const int pa = deviceCategoryPriority(a);
         const int pb = deviceCategoryPriority(b);
@@ -881,7 +947,7 @@ void sortDevicesForDisplay(QVector<DeviceInfo>& devices, const NameOverrides& ov
         }
         const QString nameA = resolveDeviceDisplayName(a, overrides, false);
         const QString nameB = resolveDeviceDisplayName(b, overrides, false);
-        const int cmp = collator.compare(nameA, nameB);
+        const int cmp = naturalCompare(nameA, nameB);
         if (cmp != 0) {
             return cmp < 0;
         }

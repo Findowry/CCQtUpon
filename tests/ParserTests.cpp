@@ -658,6 +658,74 @@ void testFractionalDutyAndBoundsSafety()
     CHECK(fns->at(0).dutyMaximum == 100);
 }
 
+void testLocaleIndependentNaturalSorting()
+{
+    // Must produce fan1 < Fan2 < fan02 < fan10 < fan100 regardless of LC_ALL=C / POSIX locale.
+    const QByteArray payload = R"json({
+      "devices": [
+        {
+          "name": "Board 10",
+          "type": "Hwmon",
+          "type_index": 2,
+          "uid": "uid-b10",
+          "info": { "channels": {}, "temps": {} }
+        },
+        {
+          "name": "Board 2",
+          "type": "Hwmon",
+          "type_index": 1,
+          "uid": "uid-b2",
+          "info": { "channels": {}, "temps": {} }
+        },
+        {
+          "name": "Fan Controller",
+          "type": "Hwmon",
+          "type_index": 0,
+          "uid": "uid-fc",
+          "info": {
+            "channels": {
+              "fan100": { "speed_options": { "min_duty": 0, "max_duty": 100, "fixed_enabled": true } },
+              "fan10": { "speed_options": { "min_duty": 0, "max_duty": 100, "fixed_enabled": true } },
+              "fan02": { "speed_options": { "min_duty": 0, "max_duty": 100, "fixed_enabled": true } },
+              "Fan2": { "speed_options": { "min_duty": 0, "max_duty": 100, "fixed_enabled": true } },
+              "fan1": { "speed_options": { "min_duty": 0, "max_duty": 100, "fixed_enabled": true } }
+            },
+            "temps": {
+              "temp10": { "label": "T10", "number": 0 },
+              "temp2": { "label": "T2", "number": 0 },
+              "temp1": { "label": "T1", "number": 0 }
+            }
+          }
+        }
+      ]
+    })json";
+
+    auto devs = ccqt::parseDevices(payload);
+    CHECK(devs.has_value() && devs->size() == 3);
+    if (!devs.has_value() || devs->size() != 3) {
+        return;
+    }
+
+    ccqt::sortDevicesForDisplay(*devs, {});
+    CHECK(devs->at(0).uid == QLatin1String("uid-fc"));
+    CHECK(devs->at(1).uid == QLatin1String("uid-b2"));
+    CHECK(devs->at(2).uid == QLatin1String("uid-b10"));
+
+    const auto& chs = devs->at(0).channels;
+    CHECK(chs.size() == 5);
+    CHECK(chs.at(0).name == QLatin1String("fan1"));
+    CHECK(chs.at(1).name == QLatin1String("Fan2"));
+    CHECK(chs.at(2).name == QLatin1String("fan02"));
+    CHECK(chs.at(3).name == QLatin1String("fan10"));
+    CHECK(chs.at(4).name == QLatin1String("fan100"));
+
+    const auto& temps = devs->at(0).temps;
+    CHECK(temps.size() == 3);
+    CHECK(temps.at(0).name == QLatin1String("temp1"));
+    CHECK(temps.at(1).name == QLatin1String("temp2"));
+    CHECK(temps.at(2).name == QLatin1String("temp10"));
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -671,6 +739,7 @@ int main(int argc, char* argv[])
     testInvalidInputs();
     testUrlAndTlsHelpers();
     testFractionalDutyAndBoundsSafety();
+    testLocaleIndependentNaturalSorting();
 
     if (g_failures != 0) {
         std::cerr << g_failures << " assertion(s) failed.\n";
