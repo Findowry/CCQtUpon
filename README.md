@@ -1,3 +1,13 @@
+
+> [!WARNING]
+> **This repository is archived and no longer maintained.**
+>
+> The standalone Qt6 desktop client has been discontinued and will not receive further updates, bug fixes, or support. The **Plasma 6 Plasmoid** has been separated into a new standalone project: **[Cooloid](https://github.com/Findowry/Cooloid)** *(CoolerControl fan control widget for Plasma 6)*.
+>
+> **Known unfixed issues (use at your own risk):** This archived codebase (`v0.1.1+`) contains known unpatched fan-safety, UI, and security bugs—including deleting the wrong curve point (`onRemovePointClicked`), mutating curve points before the thermal safety confirmation dialog, missing shared-channel `minDuty` / `0%` warnings, an HTTP `403` reconnect loop and plaintext token storage in Plasma config (Plasmoid), and stale README references to `ccqtupon.conf` (tokens moved to a separate `TokenStore` in `v0.1.1`).
+
+
+
 # CCQt Upon
 
 **CCQt Upon** is an ultra-lightweight, native **C++20 + Qt6 Widgets** desktop client for [`coolercontrold`](https://gitlab.com/coolercontrol/coolercontrol) (`v5.1+`), accompanied by a standalone **Plasma 6 QML panel widget** (`org.ccqtupon.fan.plasmoid`).
